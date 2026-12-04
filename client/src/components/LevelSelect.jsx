@@ -1,0 +1,44 @@
+import React from 'react';
+import { LEVELS } from '../game/levels';
+import { MODES } from '../game/constants';
+
+export default function LevelSelect({ player, mode, onPick, onBack }) {
+  const unlocked = player?.unlockedLevel || 1;
+  return (
+    <div className="screen">
+      <div className="topbar">
+        <button className="btn" onClick={onBack}>← Back</button>
+        <h2>Pick a night · {MODES[mode].label}</h2>
+        <span />
+      </div>
+      <div className="levels">
+        {LEVELS.map((l) => {
+          const locked = l.n > unlocked;
+          const best = player?.best?.[l.n];
+          const target = Math.round((l.target * MODES[mode].targetMul) / 5) * 5;
+          return (
+            <button key={l.n} className={`level ${locked ? 'locked' : ''}`} disabled={locked} onClick={() => onPick(l.n)}>
+              <div className="level-n">{locked ? '🔒' : l.n}</div>
+              <div className="level-name">{l.name}</div>
+              <div className="level-stats">
+                <span title="Human awake">💡 {Math.round(l.awake * 100)}% awake</span>
+                <span title="Time">⏱ {l.duration}s</span>
+                <span title="Target">🧀 {target}</span>
+              </div>
+              <div className="level-tags">
+                {l.snap > 0 && <span>🪤×{l.snap}</span>}
+                {l.glue > 0 && <span>🍯×{l.glue}</span>}
+                {l.locked > 0 && <span>🔒×{l.locked}</span>}
+                {l.sensors > 0 && <span>🚨×{l.sensors}</span>}
+                {l.cat && <span>🐈</span>}
+                <span>⛏×{l.digs}</span>
+              </div>
+              <div className="stars">{[1, 2, 3].map((s) => (best?.stars >= s ? '★' : '☆')).join('')}</div>
+              {best?.score > 0 && <div className="best">Best {best.score}</div>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
