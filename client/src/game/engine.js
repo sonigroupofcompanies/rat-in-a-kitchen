@@ -1020,7 +1020,7 @@ export class Game {
   startSearch(x, y, mode) {
     const h = this.human;
     const full = mode === 'full';
-    const want = full ? Math.min(SEARCH_SPOTS.length, 8 + this.level.n) : 3;
+    const want = full ? Math.min(SEARCH_SPOTS.length, 12 + this.level.n * 2) : 3;
     const pool = SEARCH_SPOTS.filter((sp) => full || Math.hypot(sp.x * TILE - x, sp.y * TILE - y) < TILE * 9);
     const queue = [];
     if (full) {
@@ -1111,19 +1111,41 @@ export class Game {
     this.say(pick(ROGER.plug));
   }
 
-  /** Patrol the whole kitchen, not the same few spots: favours places he has not been for a while. */
+  /**
+   * Patrol the whole kitchen as a sweep: every spot gets checked once before any is repeated (nearest-first with a
+   * little randomness), and open tunnel mouths are re-checked now and then. A rat can't just wait in a "quiet" corner.
+   */
   nextPatrolSpot(h) {
-    let best = null, bs = -Infinity, bi = -1;
-    SEARCH_SPOTS.forEach((sp, i) => {
-      if (i === h.lastPoi) return;
-      const age = Math.min(this.time - (h.visits[i] ?? -60), 90);
+    if (!this.sweep || !this.sweep.length) {
+      this.sweep = SEARCH_SPOTS.map((_, i) => i).filter((i) => i !== this.lastPoi);
+      this.sweepRound = (this.sweepRound || 0) + 1;
+    }
+    // an open tunnel mouth that has not been looked at for a while (the sweep carries over from one waking to the next)
+    this.holeSeen = this.holeSeen || {};
+    if (Math.random() < 0.3 + this.level.n * 0.02) {
+      let best = null, bd = Infinity;
+      for (const o of this.openHoles()) {
+        if (o.type === 'nest' || this.time - (this.holeSeen[o.id] ?? -999) < 30) continue;
+        const d = Math.hypot(o.mx - h.x, o.my - h.y);
+        if (d < bd) { bd = d; best = o; }
+      }
+      if (best) {
+        this.holeSeen[best.id] = this.time;
+        const g = this.nearestFloor(toTile(best.mx), toTile(best.my));
+        if (g) return { x: g.x, y: g.y, k: 'hole', hx: best.mx, hy: best.my };
+      }
+    }
+    let bi = -1, bs = -Infinity;
+    for (const i of this.sweep) {
+      const sp = SEARCH_SPOTS[i];
       const d = Math.hypot(sp.x * TILE - h.x, sp.y * TILE - h.y) / TILE;
-      const score = age - d * 1.2 + Math.random() * 14;
-      if (score > bs) { bs = score; best = sp; bi = i; }
-    });
-    h.lastPoi = bi;
+      const score = -d + Math.random() * 7;
+      if (score > bs) { bs = score; bi = i; }
+    }
+    this.sweep.splice(this.sweep.indexOf(bi), 1);
+    this.lastPoi = bi;
     h.visits[bi] = this.time;
-    return best;
+    return SEARCH_SPOTS[bi];
   }
 
   say(text) {
@@ -1259,12 +1281,12 @@ export class Game {
         if (hole) { this.startPlug(h, hole); break; }
         if (this.followPath(h, speed, dt, HUMAN_RADIUS, 'human')) {
           if (h.target) {
-            if (h.target.k === 'under' && Math.random() < 0.4) {
+            if (h.target.k === 'under' && Math.random() < 0.65) {
               const hid = this.peekUnder(h);
               if (hid) { this.foundRat(h, hid); break; }
             }
             h.target = null;
-            h.wait = rand(1.2, 2.6);
+            h.wait = rand(0.8, 1.8);
             if (L.trapEvery && h.trapT > L.trapEvery && this.traps.filter((t) => t.armed).length < L.maxTraps) this.humanPlaceTrap();
             break;
           }
