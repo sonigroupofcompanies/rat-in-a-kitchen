@@ -205,12 +205,37 @@ def make_rat():
     paint_vertex_colors(rat, coat)
     smart_uv(rat)
 
-    # eyes, nose, ears
+    # eyes (with a catch-light), nose, big rounded ears with a pink inside
+    shine = mat("EyeShine", (1, 1, 1, 1), rough=0.0)
+    inner_ear = mat("EarInside", (0.95, 0.62, 0.66, 1), rough=0.45)
     for s in (-1, 1):
-        sphere((0.405, s * 0.07, 0.222), (0.024, 0.022, 0.022), eye, seg=16)
-        ear = sphere((0.28, s * 0.09, 0.315), (0.022, 0.07, 0.065), skin, seg=16)
+        sphere((0.405, s * 0.07, 0.222), (0.026, 0.024, 0.024), eye, seg=16)
+        sphere((0.424, s * 0.078, 0.232), (0.007, 0.007, 0.007), shine, seg=8)
+        ear = sphere((0.275, s * 0.095, 0.325), (0.02, 0.085, 0.08), skin, seg=16)
         ear.rotation_euler = (s * math.radians(-25), math.radians(-15), s * math.radians(-30))
+        ear_in = sphere((0.285, s * 0.095, 0.325), (0.012, 0.06, 0.058), inner_ear, seg=16)
+        ear_in.rotation_euler = ear.rotation_euler.copy()
     sphere((0.553, 0, 0.17), (0.02, 0.022, 0.016), nose, seg=12)
+
+    # incisors and a separate lower jaw, so the game can open and close the mouth when the rat bites
+    tooth = mat("Tooth", (0.96, 0.9, 0.7, 1), rough=0.35)
+    mouth = mat("MouthInside", (0.45, 0.12, 0.14, 1), rough=0.5)
+    jawm = mat("Jaw", (0.88, 0.8, 0.72, 1), rough=0.7)
+    for s in (-1, 1):
+        cone((0.512, s * 0.009, 0.147), 0.0065, 0.032, tooth, rot=(0, math.radians(180), 0), verts=10)  # upper incisors, pointing down
+    bpy.ops.object.select_all(action="DESELECT")
+    jparts = [
+        sphere((0.43, 0, 0.138), (0.07, 0.036, 0.026), jawm, seg=16),
+        sphere((0.435, 0, 0.162), (0.05, 0.022, 0.008), mouth, seg=12),   # dark mouth interior, shows when open
+    ]
+    for s in (-1, 1):
+        jparts.append(cone((0.505, s * 0.008, 0.166), 0.006, 0.028, tooth, verts=10))                  # lower incisors, pointing up
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in jparts:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = jparts[0]
+    bpy.ops.object.join()
+    joint(jparts[0], "Jaw", (0.34, 0, 0.16))
 
     # whiskers fanning out from the muzzle
     for s in (-1, 1):
@@ -342,7 +367,9 @@ def make_human():
         joint(arm, f"Arm{side}", (0, s * 0.8, 4.8))
         hand = meta_part(f"Hand{side}", chain([
             (0.07, s * 0.9, 2.98, 0.1), (0.08, s * 0.9, 2.72, 0.085),
-        ]) + [((0.15, s * 0.85, 2.88), 0.05, 1, 1, 1)], skin, res=0.025)
+        ]) + [((0.15, s * 0.85, 2.88), 0.05, 1, 1, 1)]                                   # thumb
+            + [((0.1, s * (0.9 + (k - 1.5) * 0.042), 2.6), 0.034, 1, 1, 1.7) for k in range(4)],  # four fingers
+            skin, res=0.02)
         attach(hand, arm)
 
     # torso: four vertical chains side by side fuse into a broad, rounded body
@@ -362,7 +389,12 @@ def make_human():
     meta_part("Hair", [
         ((-0.06, 0, 5.8), 0.43, 1.05, 1.22, 0.72),
         ((-0.2, 0, 5.55), 0.38, 0.8, 1.18, 1.05),
-    ], hair, res=0.04)
+        # just-woke-up tufts sticking out of the top and sides
+        ((-0.02, 0.2, 6.08), 0.17, 0.8, 0.8, 1.5),
+        ((-0.12, -0.22, 6.05), 0.16, 0.8, 0.8, 1.4),
+        ((0.12, 0.02, 6.12), 0.14, 0.8, 0.8, 1.6),
+        ((-0.3, 0.1, 5.98), 0.15, 0.8, 0.8, 1.3),
+    ], hair, res=0.035)
     # face: eye whites + irises, brows, nose bridge, mouth
     sclera = mat("EyeWhite", (0.95, 0.93, 0.9, 1), rough=0.15)
     lips = mat("Lips", (0.72, 0.42, 0.42, 1), rough=0.45)
@@ -404,6 +436,9 @@ def make_cat():
     eye = mat("Eye", (0.65, 0.78, 0.25, 1), rough=0.05)
     pupil = mat("Pupil", (0.01, 0.01, 0.01, 1), rough=0.05)
     whisk = mat("Whisker", (0.92, 0.92, 0.9, 1), rough=0.4)
+    catchlight = mat("EyeShine", (1, 1, 1, 1), rough=0.0)
+    collar_m = mat("Collar", (0.75, 0.08, 0.1, 1), rough=0.5)
+    bell_m = mat("Bell", (0.95, 0.75, 0.2, 1), rough=0.25, metal=0.9)
 
     body = meta_part("CatBody", chain([
         (-0.5, 0, 0.72, 0.27), (-0.2, 0, 0.73, 0.26), (0.12, 0, 0.75, 0.245), (0.38, 0, 0.8, 0.22),
@@ -425,8 +460,9 @@ def make_cat():
         bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=0.05, radius2=0.004, depth=0.12,
                                         location=(0.705, s * 0.115, 1.255), rotation=(s * math.radians(-14), math.radians(-6), 0))
         finish(bpy.context.active_object, pink)
-        sphere((0.86, s * 0.08, 1.09), (0.036, 0.034, 0.034), eye, seg=16)
-        sphere((0.89, s * 0.08, 1.09), (0.012, 0.008, 0.028), pupil, seg=10)   # slit pupils
+        sphere((0.86, s * 0.08, 1.09), (0.042, 0.04, 0.04), eye, seg=16)
+        sphere((0.894, s * 0.08, 1.09), (0.012, 0.008, 0.032), pupil, seg=10)   # slit pupils
+        sphere((0.9, s * 0.092, 1.115), (0.008, 0.008, 0.008), catchlight, seg=8)
         for k in range(3):
             ang = math.radians(12 + k * 12)
             bpy.ops.mesh.primitive_cylinder_add(vertices=4, radius=0.003, depth=0.3,
@@ -434,6 +470,12 @@ def make_cat():
                                                 rotation=(math.radians(90), 0, s * ang))
             finish(bpy.context.active_object, whisk, smooth=False)
     sphere((0.975, 0, 1.0), (0.022, 0.03, 0.018), pink, seg=12)
+
+    # a red collar with a little gold bell, so the house cat reads as somebody's pet
+    bpy.ops.mesh.primitive_torus_add(major_radius=0.15, minor_radius=0.02, major_segments=32, minor_segments=10,
+                                     location=(0.52, 0, 0.93), rotation=(0, math.radians(47), 0))
+    finish(bpy.context.active_object, collar_m)
+    sphere((0.62, 0, 0.82), (0.032, 0.032, 0.032), bell_m, seg=16)
 
     # legs: one smooth shape each, pivot at the top so the game can swing them
     for x, front in ((0.3, True), (-0.42, False)):

@@ -22,7 +22,7 @@ export default function apiRouter(getStore) {
   r.post('/players/:id/runs', wrap(async (req, res) => {
     const b = req.body || {};
     const level = Number(b.level);
-    const mode = ['solo', 'squad', 'coop'].includes(b.mode) ? b.mode : null;
+    const mode = ['solo', 'squad', 'coop', 'online'].includes(b.mode) ? b.mode : null;
     if (!Number.isInteger(level) || level < 1 || level > MAX_LEVEL || !mode) {
       return res.status(400).json({ error: 'Invalid run' });
     }
@@ -42,7 +42,7 @@ export default function apiRouter(getStore) {
 
   r.get('/leaderboard', wrap(async (req, res) => {
     const level = req.query.level ? Number(req.query.level) : null;
-    const mode = ['solo', 'squad', 'coop'].includes(req.query.mode) ? req.query.mode : null;
+    const mode = ['solo', 'squad', 'coop', 'online'].includes(req.query.mode) ? req.query.mode : null;
     res.json(await getStore().leaderboard({ level, mode, limit: 10 }));
   }));
 

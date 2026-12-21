@@ -1,9 +1,9 @@
 // Keyboard state with edge detection ("pressed this frame").
 // WASD walks (camera-relative); the mouse / touchpad turns the camera. Arrow ←/→ also turn it.
-const P1 = { up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], act: ['KeyE', 'Space'], dig: ['KeyQ'], sprint: ['ShiftLeft'], turnL: [], turnR: [] };
-const P1_SOLO_EXTRA = { up: ['ArrowUp'], down: ['ArrowDown'], left: [], right: [], act: ['Enter'], dig: ['Period'], sprint: ['ShiftRight'], turnL: ['ArrowLeft'], turnR: ['ArrowRight'] };
+const P1 = { up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], act: ['KeyE', 'Space'], dig: ['KeyQ'], gnaw: ['KeyG'], sprint: ['ShiftLeft'], climb: ['KeyC'], turnL: [], turnR: [] };
+const P1_SOLO_EXTRA = { up: ['ArrowUp'], down: ['ArrowDown'], left: [], right: [], act: ['Enter'], dig: ['Period'], gnaw: ['Semicolon'], sprint: ['ShiftRight'], climb: [], turnL: ['ArrowLeft'], turnR: ['ArrowRight'] };
 // Player 2 has no mouse: ↑/↓ walk, ←/→ turn.
-const P2 = { up: ['ArrowUp'], down: ['ArrowDown'], left: [], right: [], act: ['Enter', 'Slash'], dig: ['ShiftRight', 'Period'], sprint: ['ControlRight', 'Quote'], turnL: ['ArrowLeft'], turnR: ['ArrowRight'] };
+const P2 = { up: ['ArrowUp'], down: ['ArrowDown'], left: [], right: [], act: ['Enter', 'Slash'], dig: ['ShiftRight', 'Period'], gnaw: ['Semicolon'], sprint: ['ControlRight', 'Quote'], climb: ['Comma'], turnL: ['ArrowLeft'], turnR: ['ArrowRight'] };
 const CAPTURE = new Set(['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'Slash', 'F1', 'Quote']);
 
 export function createInput(mode) {
@@ -34,7 +34,9 @@ export function createInput(mode) {
       mx: x, my: y, turn,
       act: any(m.act, down), actP: any(m.act, pressed),
       dig: any(m.dig, down), digP: any(m.dig, pressed),
+      gnaw: any(m.gnaw, down), gnawP: any(m.gnaw, pressed),
       sprint: any(m.sprint, down),
+      climbP: any(m.climb, pressed),
       nav: navNext ? 1 : navPrev ? -1 : 0,
       anyDirP: navNext || navPrev,
     };
@@ -46,7 +48,7 @@ export function createInput(mode) {
         p1: player(p1),
         p2: mode === 'coop' ? player(p2) : null,
         tabP: pressed.has('Tab'),
-        cmd: pressed.has('Digit1') ? 'steal' : pressed.has('Digit2') ? 'follow' : pressed.has('Digit3') ? 'hide' : null,
+        cmd: pressed.has('Digit1') ? 'steal' : pressed.has('Digit2') ? 'follow' : pressed.has('Digit3') ? 'hide' : pressed.has('Digit4') ? 'distract' : null,
         pauseP: pressed.has('Escape') || pressed.has('KeyP'),
         viewP: pressed.has('KeyV'),
         helpP: pressed.has('KeyH') || pressed.has('F1'),

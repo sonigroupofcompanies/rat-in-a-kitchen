@@ -1,9 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { play } from '../game/audio';
+import { narrate, stopVoice, isVoiceOn, setVoiceOn, voiceSupported } from '../game/voice';
+import { INTRO_LINES, INTRO_SECS } from '../game/story';
 
 // A storybook intro made of paper cut-outs. Shown to first-time players; replayable from the menu.
 
 const SCENE_SECS = 4.6;
+
+/** Caption whose words light up one by one, in time with the narrator. */
+function Karaoke({ text, secs }) {
+  const words = text.split(' ');
+  const span = secs * 0.88;
+  return (
+    <>
+      {words.map((w, k) => (
+        <span key={k} className="kw" style={{ animationDelay: `${0.25 + (k / words.length) * span}s` }}>{w}</span>
+      ))}
+    </>
+  );
+}
 
 /** Wraps shapes so they look like torn paper with a drop shadow. */
 function Cut({ children, anim = 'up', delay = 0, className = '' }) {
@@ -66,6 +81,9 @@ const SCENES = [
           <rect className="lamp-off" x="610" y="470" width="100" height="90" fill="#ffd56b" />
           <rect x="900" y="470" width="100" height="90" fill="#2a3350" />
         </Cut>
+        {[0, 1, 2, 3].map((k) => (
+          <circle key={k} className="smoke" style={{ animationDelay: `${1.2 + k * 1.1}s` }} cx="925" cy="240" r="22" fill="#cfd3e6" />
+        ))}
         <Cut anim="up" delay={0.7}><path d="M0 820 Q 400 740 900 800 T 1600 780 V900 H0Z" fill="#0c1430" /></Cut>
       </>
     ),
@@ -162,32 +180,113 @@ const SCENES = [
   },
 ];
 
+// Page three: meet Roger. A paper cut-out in plaid pyjamas, round glasses and a greying beard.
+const ROGER_SCENE = {
+  text: '',
+  bg: '#27324d',
+  art: (
+    <>
+      <defs>
+        <pattern id="pj-plaid" width="44" height="44" patternUnits="userSpaceOnUse">
+          <rect width="44" height="44" fill="#1b5c66" />
+          <rect width="15" height="44" fill="#134650" />
+          <rect width="44" height="15" fill="#134650" />
+          <rect x="28" width="3" height="44" fill="#dba836" />
+          <rect y="28" width="44" height="3" fill="#dba836" />
+        </pattern>
+      </defs>
+      <Cut anim="up" delay={0}><rect x="0" y="760" width="1600" height="140" fill="#1a2238" /></Cut>
+      <Cut anim="drop" delay={0.2}>
+        <rect x="150" y="150" width="300" height="420" fill="#101a33" />
+        <rect x="170" y="170" width="120" height="180" fill="#f6e8c3" opacity="0.85" />
+        <rect x="310" y="170" width="120" height="180" fill="#f6e8c3" opacity="0.85" />
+        <circle cx="230" cy="240" r="38" fill="#fff6d8" />
+      </Cut>
+      <Cut anim="drop" delay={0.3}><rect x="1150" y="140" width="260" height="620" rx="12" fill="#6b4226" /><circle cx="1370" cy="470" r="14" fill="#e0b85a" /></Cut>
+      <Cut anim="pop" delay={0.5}>
+        <g transform="translate(800 0)">
+          <ellipse cx="-45" cy="818" rx="62" ry="24" fill="#a4573d" />
+          <ellipse cx="55" cy="818" rx="62" ry="24" fill="#a4573d" />
+          <rect x="-95" y="560" width="80" height="250" rx="30" fill="url(#pj-plaid)" />
+          <rect x="15" y="560" width="80" height="250" rx="30" fill="url(#pj-plaid)" />
+          <rect x="-125" y="300" width="250" height="300" rx="52" fill="url(#pj-plaid)" />
+          <rect x="-125" y="565" width="250" height="26" fill="#dba836" />
+          <rect x="-182" y="318" width="64" height="270" rx="30" fill="url(#pj-plaid)" />
+          <rect x="118" y="318" width="64" height="270" rx="30" fill="url(#pj-plaid)" />
+          <circle cx="-150" cy="604" r="30" fill="#e3b497" />
+          <circle cx="150" cy="604" r="30" fill="#e3b497" />
+          <rect x="-26" y="262" width="52" height="56" fill="#e3b497" />
+          <ellipse cx="0" cy="205" rx="96" ry="106" fill="#e8bb9d" />
+          <path d="M-100 178 Q-84 78 0 74 Q86 78 100 178 Q60 126 0 130 Q-62 126 -100 178Z" fill="#a5a5a8" />
+          <path d="M-86 248 Q0 400 86 248 Q60 316 0 322 Q-58 316 -86 248Z" fill="#8f8f93" />
+          <path d="M-34 262 Q0 248 34 262 Q0 282 -34 262Z" fill="#8f8f93" />
+          <circle cx="-38" cy="206" r="30" fill="none" stroke="#1c1c22" strokeWidth="6" />
+          <circle cx="38" cy="206" r="30" fill="none" stroke="#1c1c22" strokeWidth="6" />
+          <path d="M-8 204 Q0 196 8 204" stroke="#1c1c22" strokeWidth="5" fill="none" />
+          <circle cx="-38" cy="208" r="8" fill="#6f8fa8" /><circle cx="38" cy="208" r="8" fill="#6f8fa8" />
+          <circle cx="-38" cy="208" r="3.5" fill="#111" /><circle cx="38" cy="208" r="3.5" fill="#111" />
+        </g>
+      </Cut>
+      <Cut anim="pop" delay={1.4}>
+        <rect x="940" y="170" width="250" height="110" rx="24" fill="#fff6e0" transform="rotate(4 1065 225)" />
+        <path d="M980 270 L950 330 L1030 280 Z" fill="#fff6e0" transform="rotate(4 1065 225)" />
+        <text x="1065" y="244" textAnchor="middle" fontSize="48" fontWeight="900" fill="#2b1d12" transform="rotate(4 1065 225)" fontFamily="Trebuchet MS, sans-serif">zzz… hm?</text>
+      </Cut>
+      <Cut anim="peek" delay={1.8}><Rat x={330} y={830} s={0.5} /></Cut>
+    </>
+  ),
+};
+SCENES.splice(2, 0, ROGER_SCENE); // after the starving rats, before the kitchen
+SCENES.forEach((sc, k) => { sc.text = INTRO_LINES[k]; });
+
 const TITLE = 'RAT IN A KITCHEN';
 
 export default function PaperIntro({ onDone }) {
   const [i, setI] = useState(0);
   const isTitle = i >= SCENES.length;
 
-  const next = useCallback(() => {
-    if (isTitle) onDone();
-    else setI((n) => n + 1);
-  }, [isTitle, onDone]);
+  const [voice, setVoice] = useState(isVoiceOn());
+  const finish = useCallback(() => { stopVoice(); onDone(); }, [onDone]);
 
+  const next = useCallback(() => {
+    if (isTitle) finish();
+    else { stopVoice(); setI((n) => n + 1); }
+  }, [isTitle, finish]);
+
+  // each page waits for its narration to finish (and for a minimum time), then turns
   useEffect(() => {
     play(isTitle ? 'stamp' : 'paper');
-    if (isTitle) return undefined;
-    const t = setTimeout(() => setI((n) => n + 1), SCENE_SECS * 1000);
-    return () => clearTimeout(t);
+    if (isTitle) {
+      // the title stamps in, then the studio credit is spoken as it appears
+      const tc = setTimeout(() => narrate('A game by Perlevel.', { clip: 'perlevel' }), 1500);
+      return () => clearTimeout(tc);
+    }
+    let minDone = false;
+    let talkDone = false;
+    let dead = false;
+    const go = () => { if (!dead && minDone && talkDone) setI((n) => n + 1); };
+    const t = setTimeout(() => { minDone = true; go(); }, SCENE_SECS * 1000);
+    const started = narrate(INTRO_LINES[i], { clip: `intro-${i}`, onend: () => { talkDone = true; setTimeout(go, 450); } });
+    if (!started) talkDone = true;
+    return () => { dead = true; clearTimeout(t); };
   }, [i, isTitle]);
+
+  useEffect(() => () => stopVoice(), []);
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.code === 'Escape') onDone();
+      if (e.code === 'Escape') finish();
       else next();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [next, onDone]);
+  }, [next, finish]);
+
+  const toggleVoice = (e) => {
+    e.stopPropagation();
+    setVoiceOn(!voice);
+    setVoice(!voice);
+  };
 
   const scene = SCENES[i];
   return (
@@ -208,7 +307,7 @@ export default function PaperIntro({ onDone }) {
         </defs>
       </svg>
 
-      <div key={i} className="page">
+      <div key={i} className={`page kb-${i % 3}`}>
         <svg viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" className="page-art">
           {isTitle ? (
             <>
@@ -221,6 +320,7 @@ export default function PaperIntro({ onDone }) {
                   </Cut>
                 )
               ))}
+              <Cut anim="drop" delay={1.4}><text x="800" y="560" textAnchor="middle" fontSize="30" fontWeight="800" letterSpacing="14" fill="#8a7a5c" fontFamily="Trebuchet MS, sans-serif">A PERLEVEL GAME</text></Cut>
               <Cut anim="peek" delay={1.6}><Rat x={1250} y={230} s={0.75} /></Cut>
               <Cut anim="drop" delay={1.9}><Cheese x={300} y={170} s={0.6} /></Cut>
             </>
@@ -233,14 +333,20 @@ export default function PaperIntro({ onDone }) {
           <rect width="1600" height="900" filter="url(#paper-grain)" pointerEvents="none" />
         </svg>
         <div className="strip">
-          {isTitle ? <span className="start-hint">Click or press any key to begin the heist</span> : scene.text}
+          {isTitle ? <span className="start-hint">Click or press any key to begin the heist</span> : <Karaoke text={scene.text} secs={INTRO_SECS[i] || SCENE_SECS} />}
         </div>
       </div>
+      <div className="intro-dust" aria-hidden="true" />
+      <div className="intro-vignette" aria-hidden="true" />
+      <div className="intro-bar top" aria-hidden="true" />
+      <div className="intro-bar bottom" aria-hidden="true" />
+      {!isTitle && <div key={`p${i}`} className="intro-progress" style={{ animationDuration: `${INTRO_SECS[i] || SCENE_SECS}s` }} aria-hidden="true" />}
 
       <div className="intro-dots">
         {[...SCENES, null].map((_, k) => <span key={k} className={k === i ? 'on' : ''} />)}
       </div>
-      <button className="skip" onClick={(e) => { e.stopPropagation(); onDone(); }}>Skip ▸▸</button>
+      {voiceSupported && <button className="skip voice-btn" onClick={toggleVoice} title="Narration">{voice ? '🗣️ Voice on' : '🤐 Voice off'}</button>}
+      <button className="skip" onClick={(e) => { e.stopPropagation(); finish(); }}>Skip ▸▸</button>
     </div>
   );
 }

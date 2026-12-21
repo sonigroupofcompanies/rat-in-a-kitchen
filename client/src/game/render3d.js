@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { createAmbient } from './ambient3d';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   floorMaterial, furMaterial, flannelMaterial, skinMaterial, woodMaterial, steelMaterial, graniteMaterial, paintMaterial, satinMaterial, backsplashMaterial, rugMaterial,
@@ -110,6 +112,31 @@ function textSprite(height = 0.42, { depthTest = true } = {}) {
   return s;
 }
 
+/**
+ * A label that is part of the kitchen: printed on a plate fixed to the object it names (same API as textSprite).
+ * `double` adds a second face `depth` behind the first, so a free-standing sign reads from both sides.
+ */
+function plateLabel(height = 0.32, { double = false, depth = 0.03 } = {}) {
+  const spr = textSprite(height);
+  const map = spr.material.map;
+  const mat = new THREE.MeshStandardMaterial({
+    map, emissiveMap: map, emissive: '#ffffff', emissiveIntensity: 0.5, roughness: 0.55, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  });
+  const geo = new THREE.PlaneGeometry(height * 4, height);
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(geo, mat));
+  if (double) {
+    const back = new THREE.Mesh(geo, mat);
+    back.rotation.y = Math.PI;
+    back.position.z = -depth;
+    g.add(back);
+  }
+  g.material = mat;
+  g.userData.set = spr.userData.set;
+  return g;
+}
+
 /** Circular alert meter: fills yellow → red with a '?', becomes a red '!' when chasing. */
 function meterSprite(size = 0.9) {
   const c = document.createElement('canvas');
@@ -194,6 +221,11 @@ function buildRat(color, belly) {
   snout.rotation.z = -Math.PI / 2;
   snout.position.set(0.48, 0.23, 0);
   g.add(snout);
+  // lower jaw: hinged under the head so the bite animation works on the built-in model too
+  const jawPivot = new THREE.Group();
+  jawPivot.position.set(0.34, 0.2, 0);
+  jawPivot.add(sphere(0.045, pink, 1.7, 0.55, 1.0, 0.1, -0.015, 0));
+  g.add(jawPivot);
   g.add(sphere(0.035, pink, 1, 1, 1, 0.58, 0.23, 0));
   for (const s of [-1, 1]) {
     g.add(sphere(0.03, dark, 1, 1, 1, 0.4, 0.3, s * 0.07));
@@ -211,7 +243,7 @@ function buildRat(color, belly) {
     new THREE.Vector3(-0.75, 0.06, -0.06), new THREE.Vector3(-0.95, 0.04, 0.04),
   ], 0.022, pink);
   g.add(tail);
-  g.userData = { rig: { feet, tail: joint(tail), legs: [], arms: [] }, fur };
+  g.userData = { rig: { feet, tail: joint(tail), legs: [], arms: [], jaw: joint(jawPivot) }, fur };
   return g;
 }
 
@@ -322,10 +354,144 @@ function buildCat() {
   return g;
 }
 
+// ---------- pellet gun, particles and tracers ----------
+/** The human's pellet gun. Built along the arm's local -Y so it points where the raised arm points. */
+function buildGun() {
+  const g = new THREE.Group();
+  const steel = std('#2a2d33', { roughness: 0.35, metalness: 0.7 });
+  const wood = std('#7a4a26', { roughness: 0.7 });
+  g.add(box(0.1, 1.0, 0.1, steel, 0.02, -2.75, 0));      // barrel
+  g.add(box(0.15, 0.42, 0.17, steel, 0.02, -2.2, 0));    // receiver
+  g.add(box(0.12, 0.5, 0.14, wood, 0.0, -1.85, 0));      // stock
+  g.add(box(0.07, 0.22, 0.12, wood, -0.1, -2.1, 0));     // pistol grip
+  g.add(box(0.05, 0.12, 0.04, steel, 0.11, -3.0, 0));    // front sight
+  const tip = new THREE.Object3D();
+  tip.position.set(0.02, -3.3, 0);
+  g.add(tip);
+  g.userData.tip = tip;
+  return g;
+}
+
+let glowTex = null;
+function glowTexture() {
+  if (glowTex) return glowTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  const gd = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gd.addColorStop(0, 'rgba(255,250,220,1)');
+  gd.addColorStop(0.35, 'rgba(255,200,100,0.7)');
+  gd.addColorStop(1, 'rgba(255,160,40,0)');
+  x.fillStyle = gd;
+  x.fillRect(0, 0, 64, 64);
+  glowTex = new THREE.CanvasTexture(c);
+  return glowTex;
+}
+
+/** A pooled burst system for crumbs, dirt, dust and sparks: tiny tumbling cubes that fall and shrink away. */
+function makeFx(root) {
+  const group = new THREE.Group();
+  root.add(group);
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  const parts = [];
+  for (let i = 0; i < 110; i++) {
+    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: '#8a6a44', roughness: 0.95 }));
+    m.visible = false;
+    group.add(m);
+    parts.push({ m, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 0.05 });
+  }
+  let next = 0;
+  return {
+    emit(x, y, z, colors, n, { speed = 1.1, up = 1.8, size = 0.045, life = 0.7, dirx = 0, dirz = 0 } = {}) {
+      const list = Array.isArray(colors) ? colors : [colors];
+      for (let i = 0; i < n; i++) {
+        const p = parts[next++ % parts.length];
+        const a = Math.random() * Math.PI * 2, s = Math.random() * speed;
+        p.vx = Math.cos(a) * s + dirx * speed;
+        p.vz = Math.sin(a) * s + dirz * speed;
+        p.vy = up * (0.5 + Math.random() * 0.7);
+        p.max = p.life = life * (0.7 + Math.random() * 0.6);
+        p.size = size * (0.6 + Math.random() * 0.8);
+        p.m.material.color.set(list[(Math.random() * list.length) | 0]);
+        p.m.position.set(x, y, z);
+        p.m.rotation.set(Math.random() * 3, Math.random() * 3, 0);
+        p.m.scale.setScalar(p.size);
+        p.m.visible = true;
+      }
+    },
+    update(dt) {
+      for (const p of parts) {
+        if (!p.m.visible) continue;
+        p.life -= dt;
+        if (p.life <= 0) { p.m.visible = false; continue; }
+        p.vy -= 9 * dt;
+        p.m.position.x += p.vx * dt;
+        p.m.position.y += p.vy * dt;
+        p.m.position.z += p.vz * dt;
+        if (p.m.position.y < p.size * 0.5) { p.m.position.y = p.size * 0.5; p.vy = 0; p.vx *= 0.8; p.vz *= 0.8; }
+        p.m.scale.setScalar(p.size * Math.min(1, p.life / (p.max * 0.35)));
+      }
+    },
+  };
+}
+
+/** A thin glowing cylinder used for the pellet tracer and the aiming laser. */
+function beam(color, radius = 0.025) {
+  const m = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius, radius, 1, 6),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, fog: false }),
+  );
+  m.visible = false;
+  return m;
+}
+const _up = new THREE.Vector3(0, 1, 0);
+const _dir = new THREE.Vector3();
+function placeBeam(m, a, b) {
+  _dir.copy(b).sub(a);
+  const len = _dir.length() || 0.001;
+  m.position.copy(a).add(b).multiplyScalar(0.5);
+  m.scale.set(1, len, 1);
+  m.quaternion.setFromUnitVectors(_up, _dir.multiplyScalar(1 / len));
+}
+
+/** A heap of loose dirt clods; `rnd` makes each hole's heap different but stable. */
+function dirtClods(rnd, n, place, size) {
+  const g = new THREE.Group();
+  const cols = ['#6f5033', '#8a6a44', '#5a3f28', '#a08058'];
+  for (let i = 0; i < n; i++) {
+    const s = size * (0.6 + rnd() * 0.9);
+    const [x, z] = place(i);
+    const c = sphere(1, std(cols[(rnd() * cols.length) | 0], { roughness: 1 }), s, s * 0.55, s, x, s * 0.3, z);
+    c.castShadow = false;
+    g.add(c);
+  }
+  return g;
+}
+
+/** The half-dug shaft and soil heap a rat shows while digging; grows with the dig progress. */
+function makeDigPreview() {
+  const group = new THREE.Group();
+  const dark = new THREE.MeshBasicMaterial({ color: '#150f0a', side: THREE.DoubleSide });
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(0.33, 28), dark);
+  disc.rotation.x = -Math.PI / 2;
+  disc.position.y = 0.017;
+  const arch = new THREE.Mesh(new THREE.CircleGeometry(0.4, 28, 0, Math.PI), dark);
+  arch.position.z = 0.01;
+  const rnd = seeded(11);
+  const heapFloor = dirtClods(rnd, 12, () => { const a = rnd() * Math.PI * 2, rr = 0.36 + rnd() * 0.3; return [Math.cos(a) * rr, Math.sin(a) * rr]; }, 0.09);
+  const heapWall = dirtClods(rnd, 10, () => [(rnd() - 0.5) * 1.0, 0.14 + rnd() * 0.42], 0.09);
+  group.add(disc, arch, heapFloor, heapWall);
+  group.visible = false;
+  return { group, disc, arch, heapFloor, heapWall };
+}
+const _tip = new THREE.Vector3();
+const _org = new THREE.Vector3();
+const _tgt = new THREE.Vector3();
+
 /** Wraps a loaded Blender model: centres it on the ground and scales it to `size` along `axis`. */
 // Joint names the Blender script gives each model (see tools/blender/make_models.py)
 const RIGS = {
-  rat: { feet: ['FootFL', 'FootFR', 'FootBL', 'FootBR'], tail: 'Tail' },
+  rat: { feet: ['FootFL', 'FootFR', 'FootBL', 'FootBR'], tail: 'Tail', jaw: 'Jaw' },
   human: { legs: ['LegL', 'LegR'], arms: ['ArmL', 'ArmR'] },
   cat: { legs: ['LegFL', 'LegFR', 'LegBL', 'LegBR'], tail: 'Tail' },
 };
@@ -385,8 +551,190 @@ function normalizeModel(scene, size, axis = 'x', spec = {}) {
   wrap.userData = {
     glb: true,
     inner: m,
-    rig: { legs: pick(spec.legs), arms: pick(spec.arms), feet: pick(spec.feet), tail: spec.tail ? joint(m.getObjectByName(spec.tail)) : null },
+    rig: {
+      legs: pick(spec.legs), arms: pick(spec.arms), feet: pick(spec.feet),
+      tail: spec.tail ? joint(m.getObjectByName(spec.tail)) : null,
+      jaw: spec.jaw ? joint(m.getObjectByName(spec.jaw)) : null, // older models without a Jaw simply skip the bite
+    },
   };
+  return wrap;
+}
+
+
+// ---------- Roger: the realistic, fully skinned human (client/public/models/roger.glb) ----------
+// He is posed bone by bone: every limb is aimed in the human's own frame (+X forward, +Y up, +Z his right),
+// so the rest pose of the file (arms angled down in an A-pose) never matters.
+const ROGER_H = 1.946;    // metres, soles to hair
+const ROGER_FEET = 0.171; // how far below y=0 the soles sit in the file
+function makeRoger(src) {
+  const wrap = new THREE.Group();
+  const model = cloneSkinned(src);
+  const inner = new THREE.Group();
+  inner.add(model);
+  inner.rotation.y = Math.PI / 2; // the file faces +Z; the game's models face +X
+  const K = 6 / ROGER_H;
+  inner.scale.setScalar(K);
+  inner.position.y = ROGER_FEET * K;
+  wrap.add(inner);
+  wrap.updateMatrixWorld(true);
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.frustumCulled = false; // the bounding sphere is the rest pose; limbs swing outside it
+    o.material = o.material.clone();
+    if (/skin|nails/i.test(o.material.name)) { o.material.roughness = 0.62; o.material.envMapIntensity = 0.6; }
+  });
+  const bones = {};
+  model.traverse((o) => { if (o.isBone) bones[o.name.replace('CC_Base_', '')] = o; });
+  const rest = (name, child) => {
+    const b = bones[name];
+    const p0 = b.getWorldPosition(new THREE.Vector3());
+    return {
+      b, p0, q0: b.getWorldQuaternion(new THREE.Quaternion()),
+      dir: child ? bones[child].getWorldPosition(new THREE.Vector3()).sub(p0).normalize() : null,
+    };
+  };
+  const R = {
+    hip: rest('Hip'), spine1: rest('Spine01'), spine2: rest('Spine02'), head: rest('Head'),
+    thigh: [rest('L_Thigh', 'L_Calf'), rest('R_Thigh', 'R_Calf')],
+    calf: [rest('L_Calf', 'L_Foot'), rest('R_Calf', 'R_Foot')],
+    foot: [rest('L_Foot'), rest('R_Foot')],
+    upper: [rest('L_Upperarm', 'L_Forearm'), rest('R_Upperarm', 'R_Forearm')],
+    fore: [rest('L_Forearm', 'L_Hand'), rest('R_Forearm', 'R_Hand')],
+    hand: [rest('L_Hand'), rest('R_Hand')],
+  };
+  // fingers: each curls about the axis that closes it toward the palm (palms face down in the rest pose)
+  const fingers = [];
+  for (const [si, side] of ['L', 'R'].entries()) {
+    for (const f of ['Index', 'Mid', 'Ring', 'Pinky', 'Thumb']) {
+      for (let k = 1; k <= 3; k++) {
+        const b = bones[`${side}_${f}${k}`];
+        if (!b) continue;
+        const nxt = bones[`${side}_${f}${k + 1}`] || null;
+        const q0w = b.getWorldQuaternion(new THREE.Quaternion());
+        const pw = b.getWorldPosition(new THREE.Vector3());
+        const d = nxt ? nxt.getWorldPosition(new THREE.Vector3()).sub(pw).normalize() : fingers.length && fingers[fingers.length - 1].d.clone();
+        const axisW = new THREE.Vector3().crossVectors(d, new THREE.Vector3(0, -1, 0)).normalize();
+        fingers.push({
+          b, d, side: si, thumb: f === 'Thumb', k, q0l: b.quaternion.clone(),
+          axis: axisW.applyQuaternion(q0w.clone().invert()), // into the bone's own frame
+        });
+      }
+    }
+  }
+  const pq = new THREE.Quaternion(), wi = new THREE.Quaternion(), dq = new THREE.Quaternion(), v = new THREE.Vector3(), cq = new THREE.Quaternion();
+  const ID = new THREE.Quaternion();
+  const AXY = new THREE.Vector3(0, 1, 0), AXZ = new THREE.Vector3(0, 0, 1);
+  /** Rotate a bone to (delta * its rest orientation), both measured in the human's frame. */
+  const apply = (r, delta) => {
+    r.b.parent.updateWorldMatrix(true, false);
+    r.b.parent.getWorldQuaternion(pq);
+    pq.premultiply(wi.copy(wrap.getWorldQuaternion(cq)).invert());
+    r.b.quaternion.copy(pq.invert()).multiply(delta).multiply(r.q0);
+  };
+  const aimAt = (r, d) => apply(r, dq.setFromUnitVectors(r.dir, d));
+  const ease = (cur, tgt, rate, dt) => cur + (tgt - cur) * (1 - Math.exp(-rate * Math.min(dt, 0.1)));
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+
+  // everything that has to change smoothly lives here, so no pose ever snaps
+  const S = {
+    walk: 0, gun: 0, chase: 0, lean: 0, yaw: 0, pitch: -0.12, kick: 0, grip: 0, sway: 0,
+    armA: [0, 0], armF: [0.2, 0.2],
+  };
+  const dU = new THREE.Vector3(), dF = new THREE.Vector3(), tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3();
+  const mixDir = (out, list) => { out.set(0, 0, 0); for (const [w, vv] of list) out.addScaledVector(vv, w); return out.normalize(); };
+  const pitchDir = (a, z, out) => out.set(Math.sin(a), -Math.cos(a), z); // a: angle from straight down, forward positive
+
+  /**
+   * s: { ph (walk phase), moved, gun, chase, pitch (gun elevation), kick, t, dt, yaw (head turn toward interest), scan }
+   */
+  function pose(s) {
+    const dt = s.dt || 0.016, t = s.t;
+    wrap.updateWorldMatrix(true, false);
+    S.walk = ease(S.walk, s.moved ? 1 : 0, 6, dt);
+    S.gun = ease(S.gun, s.gun ? 1 : 0, 9, dt);
+    S.chase = ease(S.chase, s.chase ? 1 : 0, 7, dt);
+    S.kick = Math.max(s.kick || 0, S.kick - dt * 5);
+    S.pitch = ease(S.pitch, s.pitch, 10, dt);
+    const lean = ease(S.lean, s.gun ? 0.1 : s.chase ? 0.24 : s.moved ? 0.07 : 0, 5, dt);
+    S.lean = lean;
+    const scanYaw = s.scan ? Math.sin(t * 1.6) * 0.6 : 0;
+    S.yaw = ease(S.yaw, clamp(s.yaw || 0, -1.0, 1.0) + scanYaw, 6, dt);
+    const W = S.walk, G = S.gun, C = S.chase * (1 - G), N = Math.max(0, 1 - G - C);
+    const ph = s.ph || 0, sn = Math.sin(ph), cs = Math.cos(ph);
+    const breath = Math.sin(t * 1.7);
+    // ---- pelvis: lateral sway, a drop as the legs spread, and a yaw twist opposed by the shoulders ----
+    const stride = (s.stride == null ? 0.4 : s.stride) * W;
+    const drop = W * 2.9 * (1 - Math.cos(stride * Math.abs(sn)));
+    const sway = sn * 0.11 * W + Math.sin(t * 0.55) * 0.05 * (1 - W);          // weight shifts onto the planted foot
+    {
+      const r = R.hip;
+      v.set(r.p0.x, r.p0.y - drop + breath * 0.012, r.p0.z + sway);
+      wrap.localToWorld(v);
+      r.b.parent.updateWorldMatrix(true, false);
+      r.b.position.copy(r.b.parent.worldToLocal(v));
+    }
+    const twist = sn * 0.16 * W;
+    apply(R.hip, dq.setFromAxisAngle(AXY, twist).multiply(cq.setFromAxisAngle(AXZ, -lean * 0.15)));
+    apply(R.spine1, dq.setFromAxisAngle(AXY, -twist * 0.4 + S.yaw * 0.1).multiply(cq.setFromAxisAngle(AXZ, -lean * 0.5)));
+    apply(R.spine2, dq.setFromAxisAngle(AXY, -twist * 0.9 + S.yaw * 0.3)
+      .multiply(cq.setFromAxisAngle(AXZ, -lean * 0.95 + breath * 0.014 * (1 - W))));
+    // head: stays level against the bounce, nods with each step, turns to whatever the human is watching
+    apply(R.head, dq.setFromAxisAngle(AXY, S.yaw * 0.65 + twist * 0.3)
+      .multiply(cq.setFromAxisAngle(AXZ, -lean * 0.45 + Math.sin(ph * 2) * 0.03 * W + (G ? 0.05 : 0))));
+    // ---- legs: knees bend on the swing, feet roll heel to toe ----
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1;
+      const phi = ph + (i ? 0 : Math.PI);
+      const tl = Math.sin(phi) * stride;
+      const fwd = Math.cos(phi);                                              // >0 while this leg swings forward
+      const bend = W * (0.95 * Math.max(0, fwd) ** 1.2 + 0.1) + (1 - W) * (0.05 + (i ? 0.03 : 0) * Math.sin(t * 0.55));
+      aimAt(R.thigh[i], pitchDir(tl, side * 0.035, tmpA));
+      aimAt(R.calf[i], pitchDir(tl - bend, side * 0.02, tmpA));
+      const roll = W * (-0.45 * Math.max(0, fwd) + 0.35 * clamp(-tl / Math.max(0.01, stride), 0, 1) * -1 + 0.3 * clamp(tl / Math.max(0.01, stride), 0, 1));
+      apply(R.foot[i], dq.setFromAxisAngle(AXZ, roll));
+    }
+    // ---- arms: every pose is a pair of direction vectors, blended by the smoothed weights ----
+    const gp = S.pitch + S.kick * 0.3 + Math.sin(t * 1.9) * 0.012 + Math.sin(t * 3.1) * 0.007;
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1;
+      // walking / idle
+      const swing = (i ? -sn : sn) * 0.85 * stride + Math.sin(t * 0.8 + i) * 0.03 * (1 - W);
+      const lag = W * (0.3 + 0.35 * Math.max(0, i ? -cs : cs)) + 0.16 + breath * 0.02;
+      const uN = pitchDir(swing, side * (0.15 + 0.05 * Math.sin(t * 0.8 + i)), new THREE.Vector3());
+      const fN = pitchDir(swing + lag, side * 0.1, new THREE.Vector3());
+      // reaching for the rat
+      const ca = 1.1 + Math.sin(t * 11 + i * 2.1) * 0.28;
+      const uC = pitchDir(ca, side * 0.12, new THREE.Vector3());
+      const fC = pitchDir(ca + 0.25 + Math.sin(t * 9 + i) * 0.1, side * 0.05, new THREE.Vector3());
+      // two-handed aim
+      const ga = Math.PI / 2 + gp - 0.28, gf = Math.PI / 2 + gp;
+      const uG = pitchDir(ga, side * -0.16, new THREE.Vector3());
+      const fG = pitchDir(gf, i ? -0.05 : 0.24, new THREE.Vector3());
+      aimAt(R.upper[i], mixDir(dU, [[N, uN], [C, uC], [G, uG]]));
+      aimAt(R.fore[i], mixDir(dF, [[N, fN], [C, fC], [G, fG]]));
+    }
+    // ---- hands: relaxed curl, tightening around the grip ----
+    S.grip = ease(S.grip, G, 12, dt);
+    for (const f of fingers) {
+      const base = f.thumb ? 0.18 : 0.28 + 0.12 * f.k;
+      const gripC = f.side === 1 ? (f.thumb ? 0.5 : 0.55 + 0.25 * f.k) : (f.thumb ? 0.35 : 0.4 + 0.2 * f.k);
+      const a = (base * (1 - S.grip) + gripC * S.grip) * (0.9 + 0.1 * Math.sin(t * 0.9 + f.k + f.side)) * (f.thumb ? 0.8 : 1);
+      f.b.quaternion.copy(f.q0l).multiply(dq.setFromAxisAngle(f.axis, a));
+    }
+  }
+  /** Seat the pellet gun in the right hand, pointing along the forearm. */
+  function seatGun(gun) {
+    const hand = R.hand[1].b;
+    hand.updateWorldMatrix(true, false);
+    hand.getWorldPosition(v);
+    wrap.worldToLocal(v);
+    const p = S.pitch + S.kick * 0.3;
+    const d = new THREE.Vector3(Math.cos(p), Math.sin(p), -0.05).normalize();
+    gun.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), d);
+    gun.position.copy(v).addScaledVector(d, 0.25 - 2.1);
+  }
+  wrap.userData = { glb: true, roger: { pose, seatGun }, inner: model };
   return wrap;
 }
 
@@ -429,6 +777,10 @@ function checkerTexture() {
   return t;
 }
 
+// a short camera shake for crashes and hard landings (decays every frame)
+let shakeAmp = 0;
+const kick = (a) => { shakeAmp = Math.max(shakeAmp, Math.min(0.35, a)); };
+
 function frontOf(a) {
   // the side of the appliance that faces the room
   if (a.kind === 'pantry' || a.kind === 'trash') return { x: -1, z: 0 };
@@ -454,6 +806,106 @@ function makeDoor(w, h, mat, pullMat, { pullY = 0.55, pullLen = null, plain = fa
   pivot.add(box(0.045, len, 0.045, pullMat, px, py, 0.16));             // bar pull
   for (const dy of [-len / 2 + 0.04, len / 2 - 0.04]) pivot.add(box(0.03, 0.03, 0.07, pullMat, px, py + dy, 0.12));
   return pivot;
+}
+
+/** Canvas textures for the basket: a basket-weave and a red gingham cloth. */
+function weaveTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const x = c.getContext('2d');
+  x.fillStyle = '#7a5226';
+  x.fillRect(0, 0, 256, 256);
+  const rows = 16, rh = 256 / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let k = 0; k < 8; k++) {
+      const w = 32, px = k * w + (r % 2 ? w / 2 : 0) - 8;
+      const shade = 150 + ((r * 7 + k * 13) % 5) * 9;
+      x.fillStyle = `rgb(${shade + 30},${shade - 10},${shade - 70})`;
+      x.beginPath();
+      x.roundRect(px + 1, r * rh + 1.5, w - 2, rh - 3, 4);
+      x.fill();
+      x.fillStyle = 'rgba(255,230,170,0.25)';
+      x.fillRect(px + 3, r * rh + 3, w - 6, 2);
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+function ginghamTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = '#f6f1e6';
+  x.fillRect(0, 0, 128, 128);
+  x.fillStyle = 'rgba(200,50,50,0.55)';
+  for (let i = 0; i < 128; i += 32) { x.fillRect(i, 0, 16, 128); x.fillRect(0, i, 128, 16); }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(5, 1);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** A woven fruit basket on a wooden board: tapered lathe body, rope rim, ear handles and a gingham cloth over the edge. */
+function fruitBasket(cx, cz) {
+  const g = new THREE.Group();
+  g.position.set(cx, 0, cz);
+  const weave = weaveTexture();
+  weave.repeat.set(9, 2.2);
+  const wicker = new THREE.MeshStandardMaterial({ map: weave, bumpMap: weave, bumpScale: 1.2, roughness: 0.92, side: THREE.DoubleSide });
+  const profile = [[0.0, 0.02], [0.56, 0.02], [0.62, 0.07], [0.78, 0.4], [0.95, 0.78], [1.0, 0.84], [0.93, 0.86], [0.88, 0.8], [0.72, 0.42], [0.54, 0.12], [0.0, 0.12]]
+    .map(([r, y]) => new THREE.Vector2(r, y));
+  const body = new THREE.Mesh(new THREE.LatheGeometry(profile, 48), wicker);
+  body.castShadow = body.receiveShadow = true;
+  g.add(body);
+  const board = cyl(1.22, 1.22, 0.05, woodMaterial('light'), 0, 0.025, 0, 40);
+  board.position.y = 0.0;
+  board.scale.y = 1;
+  g.add(board);
+  body.position.y = 0.05;
+  // a crumpled linen cushion inside the bowl: the fruit rests on it instead of hanging in the air
+  const mound = new THREE.Mesh(new THREE.SphereGeometry(0.6, 28, 14), std('#cdb98a', { roughness: 1 }));
+  mound.scale.set(1, 0.55, 1);
+  mound.position.y = 0.25;
+  g.add(mound);
+  // rope rim and a base ring
+  const rope = std('#a8773a', { roughness: 0.9 });
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.965, 0.05, 8, 48), rope);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 0.92;
+  rim.castShadow = true;
+  g.add(rim);
+  const foot = new THREE.Mesh(new THREE.TorusGeometry(0.6, 0.035, 8, 40), rope);
+  foot.rotation.x = Math.PI / 2;
+  foot.position.y = 0.12;
+  g.add(foot);
+  // two ear handles
+  for (const sx of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.04, 8, 18, Math.PI), rope);
+    ear.rotation.z = sx > 0 ? -Math.PI / 2 : Math.PI / 2;
+    ear.position.set(sx * 0.98, 0.78, 0);
+    ear.castShadow = true;
+    g.add(ear);
+  }
+  // gingham cloth draped over the front and back of the rim, scalloped
+  const cloth = new THREE.CylinderGeometry(0.95, 1.16, 0.34, 56, 4, true);
+  const pos = cloth.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i), y = pos.getY(i);
+    const ang = Math.atan2(z, x), low = (0.17 - y) / 0.34; // 0 at the rim, 1 at the hem
+    const k = 1 + Math.sin(ang * 9) * 0.05 * low;
+    pos.setXYZ(i, x * k, y - Math.abs(Math.sin(ang * 4.5)) * 0.07 * low, z * k);
+  }
+  cloth.computeVertexNormals();
+  const clothMesh = new THREE.Mesh(cloth, new THREE.MeshStandardMaterial({ map: ginghamTexture(), roughness: 0.95, side: THREE.DoubleSide }));
+  clothMesh.position.y = 0.72;
+  clothMesh.castShadow = true;
+  g.add(clothMesh);
+  return g;
 }
 
 function buildAppliance(a) {
@@ -605,9 +1057,7 @@ function buildAppliance(a) {
       break;
     }
     case 'fruit': {
-      const basket = cyl(0.98, 0.72, 0.75, std('#b07a3c', { roughness: 1 }), cx, 0.375, cz, 24);
-      g.add(basket);
-      for (let i = 0; i < 4; i++) g.add(cyl(0.99 - i * 0.07, 0.99 - i * 0.07, 0.03, std('#7c5222'), cx, 0.1 + i * 0.2, cz, 24));
+      g.add(fruitBasket(cx, cz));
       extra.itemY = 0.95;
       break;
     }
@@ -629,6 +1079,77 @@ function buildAppliance(a) {
       break;
   }
   return { group: g, doors, ...extra };
+}
+
+/** Fix a name plate to the object itself: on the swinging door, the oven, a stand on the table, a stake beside the basket… */
+function mountLabel(a, built, root) {
+  const x = a.x, z = a.y, w = a.w, d = a.h, cx = x + w / 2, cz = z + d / 2;
+  const brass = std('#b89a5a', { metalness: 0.85, roughness: 0.4 });
+  const dark = std('#2d2620', { roughness: 0.8 });
+  const wood = woodMaterial('dark');
+  const backing = (parent, bw, bh, bd, mat, px, py, pz) => parent.add(box(bw, bh, bd, mat, px, py, pz));
+  const front = (plate, parent, px, py, pz, rotY = 0) => { plate.position.set(px, py, pz); plate.rotation.y = rotY; parent.add(plate); };
+  if (a.kind === 'fridge' || a.kind === 'cupboard') {
+    // fixed to the (swinging) door: it opens with it
+    const door = built.doors[0].pivot;
+    const dw = a.kind === 'fridge' ? w - 0.2 : w / 2 - 0.1;
+    const py = a.kind === 'fridge' ? 3.85 : 2.05;
+    const plate = plateLabel(0.32);
+    backing(door, 1.42, 0.4, 0.07, brass, dw / 2, py, 0.1);
+    front(plate, door, dw / 2, py, 0.139);
+    return plate;
+  }
+  if (a.kind === 'stove' || a.kind === 'microwave') {
+    const py = a.kind === 'stove' ? 1.95 : 1.4;
+    const plate = plateLabel(0.32);
+    const g = new THREE.Group();
+    backing(g, 1.42, 0.4, 0.06, a.kind === 'stove' ? dark : brass, cx, py, z + d + 0.1);
+    front(plate, g, cx, py, z + d + 0.133);
+    root.add(g);
+    return plate;
+  }
+  if (a.kind === 'pantry') {
+    const plate = plateLabel(0.32);
+    const g = new THREE.Group();
+    backing(g, 0.07, 0.4, 1.42, brass, x - 0.12, 3.5, cz);
+    front(plate, g, x - 0.158, 3.5, cz, -Math.PI / 2);
+    root.add(g);
+    return plate;
+  }
+  if (a.kind === 'trash') {
+    const plate = plateLabel(0.32);
+    front(plate, root, cx - 0.862, 1.35, cz, -Math.PI / 2); // a sticker on the bin
+    return plate;
+  }
+  if (a.kind === 'table') {
+    // a little place-card stand in the middle of the table
+    const plate = plateLabel(0.32, { double: true });
+    const g = new THREE.Group();
+    g.add(box(1.0, 0.04, 0.26, wood, cx, 2.76, cz));
+    plate.position.set(cx, 2.96, cz + 0.015);
+    g.add(plate);
+    root.add(g);
+    return plate;
+  }
+  if (a.kind === 'veg') {
+    // a chalkboard lip along both long sides of the rack
+    const plate = plateLabel(0.32, { double: true, depth: d + 0.08 });
+    const g = new THREE.Group();
+    backing(g, w - 0.2, 0.42, 0.04, wood, cx, 1.42, z + d + 0.02);
+    backing(g, w - 0.2, 0.42, 0.04, wood, cx, 1.42, z - 0.02);
+    plate.position.set(cx, 1.42, z + d + 0.045);
+    g.add(plate);
+    root.add(g);
+    return plate;
+  }
+  // fruit basket: a little sign on a stake beside it
+  const plate = plateLabel(0.32, { double: true });
+  const g = new THREE.Group();
+  g.add(box(0.06, 0.9, 0.06, wood, a.x + w + 0.15, 0.45, cz + 0.5));
+  plate.position.set(a.x + w + 0.15, 1.0, cz + 0.5);
+  g.add(plate);
+  root.add(g);
+  return plate;
 }
 
 function buildRoom(scene) {
@@ -687,11 +1208,18 @@ function buildRoom(scene) {
   g.add(box(0.08, 2.8, 0.12, std('#c9b18c'), 1.04, 4.2, 9.5));
   g.add(box(0.08, 0.12, 3.1, std('#c9b18c'), 1.04, 4.2, 9.5));
   // door
-  const door = box(2, 5.6, 0.1, std('#9c6b3f'), DOOR_TILE.x + 1, 2.8, ROWS - 1.03);
-  g.add(door);
-  g.add(sphere(0.1, std('#e6c15a', { metalness: 0.8 }), 1, 1, 1, DOOR_TILE.x + 1.7, 2.7, ROWS - 1.12));
+  const doorway = new THREE.Mesh(new THREE.PlaneGeometry(2, 5.6), new THREE.MeshBasicMaterial({ color: '#05070f', polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+  doorway.rotation.y = Math.PI; // faces into the room
+  doorway.position.set(DOOR_TILE.x + 1, 2.8, ROWS - 1.004);
+  g.add(doorway);
+  // the door itself hangs from a hinge on its left edge so it can swing open
+  const doorPivot = new THREE.Group();
+  doorPivot.position.set(DOOR_TILE.x, 0, ROWS - 1.03);
+  doorPivot.add(box(2, 5.6, 0.1, std('#9c6b3f'), 1, 2.8, 0));
+  doorPivot.add(sphere(0.1, std('#e6c15a', { metalness: 0.8 }), 1, 1, 1, 1.7, 2.7, -0.09));
+  g.add(doorPivot);
   scene.add(g);
-  return { group: g, win, fixtures };
+  return { group: g, win, fixtures, doorPivot };
 }
 
 // ---------- contact shadows (fake ambient occlusion) ----------
@@ -926,22 +1454,32 @@ function holeMesh(h) {
     g.userData.hole = hole;
   } else {
     // gnawed through the baseboard / wall: ragged arch, splintered rim, shavings on the floor
-    const nx = h.fx - h.tx, nz = h.fy - h.ty;
-    const r = h.type === 'nest' ? 0.5 : 0.4;
+    const gn = h.type === 'gnaw';
+    const nx = gn ? h.nx : h.fx - h.tx, nz = gn ? h.ny : h.fy - h.ty;
+    const r = h.type === 'nest' ? 0.5 : gn ? 0.34 : 0.4;
     const rimPts = gnawedShape(r + 0.13, 0, Math.PI, rnd, 0.28);
-    const rim = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape([...rimPts, new THREE.Vector2(-(r + 0.13), 0)])), std('#c9b89a', { roughness: 1 }));
+    const rimCol = gn ? (h.mat === 'plastic' ? '#d6d0c0' : '#b9854f') : '#c9b89a';
+    const rim = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape([...rimPts, new THREE.Vector2(-(r + 0.13), 0)])), std(rimCol, { roughness: 1 }));
     const holePts = gnawedShape(r, 0, Math.PI, rnd, 0.22);
     const hole = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape([...holePts, new THREE.Vector2(-r, 0)])), inside);
     hole.material.map.repeat.set(1 / (r * 2), 1 / (r * 2));
     hole.material.map.offset.set(0.5, 0.25);
     hole.position.z = 0.005;
-    const shavings = debris(rnd, h.type === 'nest' ? 22 : 14, r * 2.4, 0.5, 0.06, ['#c9a26b', '#a07a4a', '#e6d7bf', '#7a5a3a']);
+    const shavings = debris(rnd, h.type === 'nest' ? 22 : 14, r * 2.4, 0.5, 0.06, gn && h.mat === 'plastic' ? ['#e8e4d8', '#cfc9ba', '#b8b2a2'] : ['#c9a26b', '#a07a4a', '#e6d7bf', '#7a5a3a']);
     shavings.rotation.x = 0; // lies on the floor in front of the wall (local +z points into the room)
     g.add(rim, hole, shavings);
     // sit just in front of the baseboard: the rat chewed straight through it
-    g.position.set((h.tx + h.fx) / 2 + 0.5 + nx * 0.075, 0, (h.ty + h.fy) / 2 + 0.5 + nz * 0.075);
+    if (gn) g.position.set(U(h.px) + nx * 0.04, 0, U(h.py) + nz * 0.04); // on the face of the object
+    else g.position.set((h.tx + h.fx) / 2 + 0.5 + nx * 0.075, 0, (h.ty + h.fy) / 2 + 0.5 + nz * 0.075);
     g.rotation.y = Math.atan2(nx, nz);
     g.userData.hole = hole;
+  }
+  if (h.type === 'floor') {
+    // a ring of earth the rat pushed up out of the shaft
+    g.add(dirtClods(rnd, 16, () => { const a = rnd() * Math.PI * 2, rr = 0.4 + rnd() * 0.28; return [Math.cos(a) * rr, Math.sin(a) * rr]; }, 0.1));
+  } else if (h.type === 'wall') {
+    // a heap of earth and shavings spilled in front of the new tunnel mouth
+    g.add(dirtClods(rnd, 11, () => [(rnd() - 0.5) * 1.0, 0.14 + rnd() * 0.42], 0.09));
   }
   const plank = box(1.0, 0.12, 0.08, woodMaterial('light'), 0, 0.2, 0.06);
   plank.rotation.z = 0.4;
@@ -1039,12 +1577,12 @@ function trapMesh(t) {
 // ---------- renderer ----------
 export function createRenderer3D(canvas) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-  // Start modest (integrated GPUs) and adapt: see `quality` below.
-  renderer.setPixelRatio(1);
+  // Start sharp on high-DPI screens (capped at 1.5 for GPU cost) and adapt: see `quality` below.
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.85;
+  renderer.toneMappingExposure = 0.95;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
@@ -1073,7 +1611,7 @@ export function createRenderer3D(canvas) {
   Object.assign(ceiling.shadow.camera, { left: -26, right: 26, top: 18, bottom: -18, near: 1, far: 70 });
   ceiling.shadow.bias = -0.0008;
   scene.add(ceiling, ceiling.target);
-  const moon = new THREE.DirectionalLight('#7f9cff', 0.7);
+  const moon = new THREE.DirectionalLight('#9fb4ff', 0.7);
   moon.position.set(-12, 9, 9.5);
   moon.target.position.set(14, 0, 11);
   scene.add(moon, moon.target);
@@ -1089,9 +1627,9 @@ export function createRenderer3D(canvas) {
   const camState = [{}, {}];
 
   let world = null; // per-game objects
-  let models = { rat: null, human: null, cat: null };
-  Promise.all(['rat', 'human', 'cat'].map(loadGlb)).then(([rat, human, cat]) => {
-    models = { rat, human, cat };
+  let models = { rat: null, human: null, cat: null, roger: null };
+  Promise.all(['rat', 'human', 'cat', 'roger'].map(loadGlb)).then(([rat, human, cat, roger]) => {
+    models = { rat, human, cat, roger };
     if (world) world.modelsDirty = true;
   });
 
@@ -1102,6 +1640,14 @@ export function createRenderer3D(canvas) {
     const root = new THREE.Group();
     scene.add(root);
     const room = buildRoom(root);
+    const ambient = createAmbient({
+      root, game, room, box, cyl, sphere, std, WALL_H, COLS, ROWS, DOOR_TILE, TILE,
+      emit: (...a) => world && world.fx && world.fx.emit(...a),
+      kick: (amp, x, z) => { // stronger the closer the player's rat is
+        const me = game.rats.find((r) => r.controller === game.localSlot) || game.rats.find((r) => r.controller !== 'ai') || game.rats[0];
+        kick(amp * Math.max(0.2, 1 - Math.hypot(U(me.x) - x, U(me.y) - z) / 14));
+      },
+    });
     root.add(wallAO());
     root.add(floorDetails(game.grid));
     const apps = game.appliances.map((a) => {
@@ -1113,12 +1659,7 @@ export function createRenderer3D(canvas) {
       else root.add(aoDecal(a.x, a.y, a.w, a.h, a.kind === 'fruit' || a.kind === 'trash' ? 0.45 : 0.65, 0.9));
       let label = null;
       if (a.pool) {
-        label = textSprite(0.32);
-        const f = frontOf(a);
-        const cx = a.x + a.w / 2, cz = a.y + a.h / 2;
-        if (f) label.position.set(cx + f.x * (a.w / 2 + 0.25), 1.3, cz + f.z * (a.h / 2 + 0.25));
-        else label.position.set(cx, (a.kind === 'table' ? 3.6 : a.kind === 'veg' ? 2.3 : 1.9), cz);
-        root.add(label);
+        label = mountLabel(a, built, root);
       }
       const items = [];
       return { a, ...built, label, items };
@@ -1172,10 +1713,13 @@ export function createRenderer3D(canvas) {
     coneMesh.position.y = 0.03;
     cone.add(coneMesh);
     root.add(cone);
-    const nestLabel = textSprite(0.22);
+    // a small plaque screwed to the wall above the nest hole
+    const nestLabel = plateLabel(0.22);
     nestLabel.userData.set('🕳️ NEST', { color: '#ffd34d' });
-    nestLabel.position.set(1.15, 1.6, NEST_Z(game));
+    nestLabel.position.set(1.07, 1.7, NEST_Z(game));
+    nestLabel.rotation.y = Math.PI / 2;
     root.add(nestLabel);
+    root.add(box(0.05, 0.3, 0.98, woodMaterial('dark'), 1.04, 1.7, NEST_Z(game)));
     const humanSay = textSprite(0.5);
     const humanIcon = textSprite(0.6);
     const catIcon = textSprite(0.35);
@@ -1183,8 +1727,25 @@ export function createRenderer3D(canvas) {
     const catMeter = meterSprite(0.5);
     const search = searchRing();
     root.add(humanSay, humanIcon, catIcon, humanMeter, catMeter, search);
+    // effects: crumbs/dirt/sparks, the aiming ring + laser, the pellet tracer and muzzle flash
+    const fx = makeFx(root);
+    const aimMat = () => new THREE.MeshBasicMaterial({ color: '#ffa23a', transparent: true, opacity: 0.9, depthWrite: false, fog: false, side: THREE.DoubleSide });
+    const aimRing = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.78, 40), aimMat());
+    const aimDot = new THREE.Mesh(new THREE.CircleGeometry(0.1, 16), aimMat());
+    aimRing.rotation.x = aimDot.rotation.x = -Math.PI / 2;
+    const aimFx = new THREE.Group();
+    aimFx.add(aimRing, aimDot);
+    aimFx.visible = false;
+    const laser = beam('#ff3b30', 0.012);
+    const tracer = beam('#fff3b0', 0.03);
+    const flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false }));
+    flash.visible = false;
+    const muzzleLight = new THREE.PointLight('#ffcf7a', 0, 14, 1.6);
+    root.add(aimFx, laser, tracer, flash, muzzleLight);
     world = {
+      ambient,
       game, root, room, apps, sensors, cone, coneMesh, humanSay, humanIcon, catIcon, humanMeter, catMeter, search,
+      fx, aimFx, aimRing, aimDot, laser, tracer, flash, muzzleLight, seenShots: new WeakSet(), lastT: null, shotAt: -9, gun: null,
       rats: new Map(), traps: new Map(), drops: new Map(), holes: new Map(), texts: new Map(),
       human: null, cat: null, modelsDirty: false,
     };
@@ -1215,6 +1776,11 @@ export function createRenderer3D(canvas) {
 
   function syncCreatures(game, t) {
     const w = world;
+    const dt = w.lastT == null ? 0 : Math.max(0, Math.min(0.1, t - w.lastT));
+    w.lastT = t;
+    w.fx.update(dt);
+    w.dt = dt;
+    shakeAmp *= Math.exp(-dt * 8);
     if (w.modelsDirty) {
       w.modelsDirty = false;
       for (const v of w.rats.values()) { w.root.remove(v.holder, v.tag); }
@@ -1234,12 +1800,59 @@ export function createRenderer3D(canvas) {
       const visible = r.state === 'active' || r.state === 'stuck';
       v.holder.visible = visible && !(r.invuln > 0 && Math.floor(t * 12) % 2);
       v.tag.visible = visible;
-      if (!visible) continue;
+      if (!v.dig) { v.dig = makeDigPreview(); w.root.add(v.dig.group); }
+      if (!visible) { v.dig.group.visible = false; continue; }
       const moving = r.moving;
       const bob = moving ? Math.abs(Math.sin(r.anim * 1.2)) * 0.04 : 0;
-      v.holder.position.set(U(r.x), bob, U(r.y));
+      const el = r.elev || 0;
+      if ((v.prevEl || 0) > 0.6 && el < 0.15 && visible) {
+        // landed from the counter or table: a puff of dust and a thump
+        w.fx.emit(U(r.x), 0.06, U(r.y), ['#d9cfbb', '#bfb49d', '#ffffff'], 9, { speed: 1.1, up: 0.9, size: 0.05, life: 0.55 });
+        if (r.controller !== 'ai') kick(0.07);
+      }
+      v.prevEl = el;
+      v.holder.position.set(U(r.x), bob + el, U(r.y));
       v.holder.rotation.y = -r.dir;
-      v.holder.rotation.z = r.state === 'stuck' ? Math.sin(t * 20) * 0.05 : 0;
+      const wobble = r.state === 'stuck' ? Math.sin(t * 20) * 0.05 : 0;
+      const digging = !!r.digging && r.state === 'active';
+      const chewing = !!r.gnaw && r.state === 'active';
+      const gnawing = (r.working != null || chewing) && !r.carrying && r.state === 'active' && !digging;
+      v.ph = (v.ph || 0) + dt * (digging ? 17 : 14);
+      const bs = Math.sin(v.ph);
+      const mx = U(r.x) + Math.cos(r.dir) * 0.55, mz = U(r.y) + Math.sin(r.dir) * 0.55; // in front of the rat's mouth
+      // grab: the jaws snap shut and a few crumbs fly the moment food is taken
+      if (r.carrying && !v.hadCarry) {
+        v.snapT = 0.3;
+        w.fx.emit(mx, 0.25, mz, ['#f3e3b3', '#e8c27a', '#c98a4b'], 8, { speed: 0.9, up: 1.4, size: 0.04, life: 0.5 });
+      }
+      v.hadCarry = !!r.carrying;
+      v.snapT = Math.max(0, (v.snapT || 0) - dt);
+      let jaw = 0, pitch = 0;
+      if (gnawing) {
+        // biting at the food: nose down, jaw chattering, little crumbs spitting out
+        jaw = Math.max(0, bs) * 0.55;
+        pitch = -0.2 + bs * 0.05;
+        v.crumbT = (v.crumbT || 0) - dt;
+        if (v.crumbT <= 0) {
+          v.crumbT = 0.14;
+          w.fx.emit(mx, 0.22, mz, chewing ? (r.gnaw.mat === 'plastic' ? ['#e8e4d8', '#cfc9ba', '#ffffff'] : ['#c9a26b', '#a07a4a', '#e6d7bf']) : ['#f3e3b3', '#e8c27a', '#c98a4b', '#ffffff'], chewing ? 3 : 2, { speed: 0.7, up: 1.2, size: 0.03, life: 0.55, dirx: Math.cos(r.dir) * 0.4, dirz: Math.sin(r.dir) * 0.4 });
+        }
+      } else if (digging) {
+        // digging: head down, paws scooping, earth flung back between the hind legs
+        pitch = -0.38;
+        v.crumbT = (v.crumbT || 0) - dt;
+        if (v.crumbT <= 0) {
+          v.crumbT = 0.055;
+          const wall = r.digging.type === 'wall';
+          w.fx.emit(mx, 0.08, mz, wall ? ['#c9b89a', '#a07a4a', '#e6d7bf'] : ['#cfc6b6', '#8a6a44', '#6f5033'], 3, { speed: 1.0, up: 1.7, size: 0.045, life: 0.7, dirx: -Math.cos(r.dir) * 0.9, dirz: -Math.sin(r.dir) * 0.9 });
+        }
+      } else if (r.carrying && !FOOD[r.carrying].heavy) {
+        jaw = 0.16; // light food is held in the teeth
+      }
+      if (v.snapT > 0) jaw = Math.max(jaw, Math.sin((1 - v.snapT / 0.3) * Math.PI) * 0.6);
+      // climbing: nose up the wall; jumping down: leaning over the edge
+      if (r.climb) pitch += r.climb.up ? 0.85 : -0.3;
+      v.holder.rotation.z = wobble + pitch;
       const rig = v.model.userData.rig;
       if (rig) {
         // scurry: diagonal feet step together, tail swishes faster when running
@@ -1247,9 +1860,34 @@ export function createRenderer3D(canvas) {
           const ph = r.anim * 1.6 + TROT[i];
           shift(j, moving ? Math.sin(ph) * 0.05 : 0, moving ? Math.max(0, Math.cos(ph)) * 0.04 : 0);
         });
+        // front paws: raised to the mouth to hold food, or scooping alternately when digging
+        if (gnawing) rig.feet.slice(0, 2).forEach((j, i) => shift(j, 0.09 + Math.max(0, bs) * 0.02, 0.1 + (i ? -1 : 1) * bs * 0.012));
+        else if (digging) rig.feet.slice(0, 2).forEach((j, i) => shift(j, Math.sin(v.ph + i * Math.PI) * 0.09, 0.025 + Math.max(0, Math.cos(v.ph + i * Math.PI)) * 0.06));
+        swing(rig.jaw, AX_Z, -jaw);
         swing(rig.tail, AX_Y, moving ? Math.sin(r.anim * 0.9) * 0.4 : Math.sin(t * 1.5 + r.id) * 0.18);
       }
-      v.tag.position.set(U(r.x), 0, U(r.y));
+      // dig preview: the shaft widens and the earth heaps up as the dig progresses
+      const dp = v.dig;
+      dp.group.visible = digging;
+      if (digging) {
+        const d = r.digging, k = Math.max(0.06, d.progress);
+        const wall = d.type === 'wall';
+        dp.disc.visible = dp.heapFloor.visible = !wall;
+        dp.arch.visible = dp.heapWall.visible = wall;
+        if (wall) {
+          const nx = d.fx - d.tx, nz = d.fy - d.ty;
+          dp.group.position.set((d.tx + d.fx) / 2 + 0.5 + nx * 0.075, 0, (d.ty + d.fy) / 2 + 0.5 + nz * 0.075);
+          dp.group.rotation.y = Math.atan2(nx, nz);
+          dp.arch.scale.set(k, k, 1);
+          dp.heapWall.scale.setScalar(0.3 + k * 0.7);
+        } else {
+          dp.group.position.set(d.tx + 0.5, 0, d.ty + 0.5);
+          dp.group.rotation.y = 0;
+          dp.disc.scale.setScalar(k);
+          dp.heapFloor.scale.setScalar(0.3 + k * 0.7);
+        }
+      }
+      v.tag.position.set(U(r.x), el, U(r.y));
       if (r.carrying) {
         const f = FOOD[r.carrying];
         if (v.carry.userData.key !== r.carrying) {
@@ -1265,19 +1903,25 @@ export function createRenderer3D(canvas) {
       } else v.carry.visible = false;
       let lbl = '', color = '#fff', bg = 'rgba(0,0,0,0.45)', bar = null;
       if (r.state === 'stuck') { lbl = r.dizzy ? '💫 dizzy' : `🍯 STUCK ${r.stuck.toFixed(1)}s`; color = '#ffe27a'; }
+      else if (r.gnaw) { lbl = '🦷 gnawing'; bar = r.gnaw.progress; }
       else if (r.digging) { lbl = '⛏ digging'; bar = r.digging.progress; }
       else if (r.helping != null) lbl = '🤝';
-      else if (r.controller === 'ai') { lbl = r.name; color = '#ddd'; }
-      else if (r.controller === 'p2') { lbl = 'P2'; color = '#6fe3ff'; }
+      else if (r.controller === 'ai') { lbl = r.name; color = game.mode === 'online' ? '#6fe3ff' : '#ddd'; } // online: teammates look alike
+      else if (r.controller !== game.localSlot) { lbl = r.pname || 'P2'; color = '#6fe3ff'; } // another human
       v.label.visible = !!lbl;
       if (lbl) v.label.userData.set(lbl, { color, bg, bar, barColor: '#c9a26b' });
     }
     // human
     const h = game.human;
     if (!w.human) {
-      w.human = models.human ? dress(normalizeModel(models.human, 6, 'y', RIGS.human), HUMAN_LOOK) : buildHuman();
+      w.human = models.roger ? makeRoger(models.roger) : models.human ? dress(normalizeModel(models.human, 6, 'y', RIGS.human), HUMAN_LOOK) : buildHuman();
       w.human.add(blobShadow(0.9, 1.1, 0.4));
       w.root.add(w.human);
+      // pellet gun in the right hand: rides on the arm so it follows every pose and swing
+      w.gun = buildGun();
+      w.gun.visible = false;
+      const armR = w.human.userData.rig && w.human.userData.rig.arms[1];
+      (armR ? armR.node : w.human).add(w.gun); // Roger's gun is seated in his hand every frame instead
     }
     w.human.visible = h.present;
     if (!h.present) w.humanMeter.visible = false;
@@ -1294,28 +1938,72 @@ export function createRenderer3D(canvas) {
     w.humanIcon.visible = false;
     if (h.present) {
       const prev = w.human.userData.prev || { x: h.x, y: h.y };
-      const moved = Math.hypot(h.x - prev.x, h.y - prev.y) > 0.05;
+      const stepPx = Math.hypot(h.x - prev.x, h.y - prev.y);
+      const moved = stepPx > 0.05;
       w.human.userData.prev = { x: h.x, y: h.y };
+      // gait: the phase advances with ground covered (so the feet never skate) and the step lengthens with speed
+      const gd = Math.min(0.5, stepPx / TILE);                                  // tiles travelled this frame
+      const gait = w.human.userData.gait || (w.human.userData.gait = { phase: 0, spd: 0 });
+      gait.spd += ((gd / Math.max(dt, 0.001)) - gait.spd) * (1 - Math.exp(-8 * Math.max(dt, 0.001)));
+      const stepLen = 1.2 + 0.3 * gait.spd;                                     // tiles (=units); ~0.6 m at a stroll, longer when hurrying
+      gait.phase += gd * Math.PI / stepLen;                                     // one cycle = two steps
+      const stride = Math.asin(Math.min(0.75, stepLen / 5.8));                  // leg swing angle that makes that step
       w.human.position.set(U(h.x), 0, U(h.y));
-      w.human.rotation.y = -h.dir;
+      // the simulation snaps his facing; ease the visible body toward it so he turns like a person, eyes first
+      const wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+      let vis = w.human.userData.vis;
+      if (vis == null) vis = h.dir;
+      vis += wrapA(h.dir - vis) * (1 - Math.exp(-9 * Math.max(dt, 0.001)));
+      w.human.userData.vis = vis;
+      w.human.rotation.y = -vis;
       const sw = moved ? Math.sin(h.anim * 0.9) * 0.5 : 0;
       const rig = w.human.userData.rig;
+      const rg = w.human.userData.roger;
+      if (rg) {
+        const gunOut = game.hasGun && (h.state === 'chase' || h.state === 'aim');
+        let kick = 0;
+        for (const s of game.shots) kick = Math.max(kick, Math.max(0, 1 - s.t / 0.14));
+        // elevation that points the barrel at the rat on the floor
+        let pitch = -0.12;
+        if (h.state === 'aim' && h.aim) pitch = -Math.atan2(3.7, Math.max(2, Math.hypot(U(h.aim.px - h.x), U(h.aim.py - h.y))));
+        const looking = h.state === 'investigate' || h.state === 'search';
+        // where his eyes are: the thing he is watching, else wherever the simulation says he is facing
+        let ax = h.dir;
+        const tgt = h.state === 'aim' && h.aim ? { x: h.aim.px, y: h.aim.py } : h.state === 'chase' && h.lastSeen ? h.lastSeen : null;
+        if (tgt) ax = Math.atan2(tgt.y - h.y, tgt.x - h.x);
+        rg.pose({
+          ph: gait.phase, stride, moved, gun: gunOut, chase: h.state === 'chase' && !gunOut, pitch, kick, t, dt,
+          yaw: -wrapA(ax - vis), scan: looking && !tgt,
+        });
+        if (w.gun && gunOut) rg.seatGun(w.gun);
+      }
       if (rig) {
         rig.legs.forEach((j, i) => swing(j, AX_Z, i ? sw : -sw));
-        // arms swing opposite the legs; reach forward and flail while chasing a rat
-        rig.arms.forEach((j, i) => swing(j, AX_Z, h.state === 'chase' ? 1.2 + Math.sin(t * 12 + i * 2) * 0.3 : i ? -sw * 0.8 : sw * 0.8));
+        // arms swing opposite the legs; reach forward and flail while chasing a rat. With the gun out
+        // (night 3+) both arms level it at the target, and a shot kicks them up.
+        const gunOut = game.hasGun && (h.state === 'chase' || h.state === 'aim');
+        let kick = 0;
+        for (const s of game.shots) kick = Math.max(kick, Math.max(0, 1 - s.t / 0.14));
+        rig.arms.forEach((j, i) => {
+          let a;
+          if (gunOut) a = 1.42 + (i ? 0.08 : 0) + kick * 0.3 + (h.state === 'chase' ? Math.sin(t * 14 + i) * 0.04 : 0);
+          else if (h.state === 'chase') a = 1.2 + Math.sin(t * 12 + i * 2) * 0.3;
+          else a = i ? -sw * 0.8 : sw * 0.8;
+          swing(j, AX_Z, a);
+        });
       }
+      if (w.gun) w.gun.visible = game.hasGun && (h.state === 'chase' || h.state === 'aim');
       w.cone.position.set(U(h.x), 0, U(h.y));
       w.cone.rotation.y = -h.dir;
       // vision cone turns from yellow to red as they notice a rat
-      const alarm = h.state === 'chase' ? 1 : h.alert || 0;
+      const alarm = h.state === 'chase' || h.state === 'aim' ? 1 : h.alert || 0;
       w.coneMesh.material.color.set('#fff08c').lerp(new THREE.Color('#ff3030'), alarm);
       w.coneMesh.material.opacity = 0.14 + alarm * 0.14;
       if (w.humanSay.visible) {
         w.humanSay.userData.set(`“${h.say}”`, { color: '#222', bg: 'rgba(255,255,255,0.92)' });
         w.humanSay.position.set(U(h.x), 7, U(h.y));
       }
-      const chasing = h.state === 'chase';
+      const chasing = h.state === 'chase' || h.state === 'aim';
       w.humanMeter.visible = chasing || (h.alert || 0) > 0.02;
       if (w.humanMeter.visible) {
         w.humanMeter.userData.set(h.alert || 0, chasing);
@@ -1328,6 +2016,46 @@ export function createRenderer3D(canvas) {
         w.humanIcon.position.set(U(h.x), 6.4, U(h.y));
       }
     }
+    // pellet gun: a tightening ring + laser while aiming, then tracer, muzzle flash and an impact puff
+    const aim = h.present && h.state === 'aim' ? h.aim : null;
+    w.aimFx.visible = !!aim;
+    if (w.gun && h.present && (aim || game.shots.length)) {
+      w.human.updateMatrixWorld(true);
+      w.gun.userData.tip.getWorldPosition(_tip);
+    } else if (!w.gun) _tip.set(U(h.x), 4, U(h.y));
+    if (aim) {
+      const k = Math.min(1, aim.t / aim.time);
+      const col = aim.lock ? '#ff2a1a' : '#ffa23a';
+      w.aimFx.position.set(U(aim.px), 0.05, U(aim.py));
+      w.aimRing.scale.setScalar(1.7 - k);
+      w.aimRing.material.color.set(col);
+      w.aimDot.material.color.set(col);
+      placeBeam(w.laser, _tip, _tgt.set(U(aim.px), 0.12, U(aim.py)));
+      w.laser.visible = true;
+      w.laser.material.color.set(col);
+      w.laser.material.opacity = aim.lock ? 0.9 : 0.4 + 0.15 * Math.sin(t * 30);
+    } else w.laser.visible = false;
+    for (const s of game.shots) {
+      if (w.seenShots.has(s)) continue;
+      w.seenShots.add(s);
+      _org.copy(_tip);
+      w.tracer.userData = { a: _org.clone(), b: new THREE.Vector3(U(s.x1), s.hit ? 0.25 : 0.05, U(s.y1)) };
+      w.shotAt = t;
+      w.flash.position.copy(_org);
+      w.muzzleLight.position.copy(_org);
+      if (s.hit) w.fx.emit(U(s.x1), 0.25, U(s.y1), ['#9a948a', '#e9e3d8', '#bdb6aa'], 16, { speed: 1.4, up: 2.2, size: 0.06, life: 0.7 });
+      else w.fx.emit(U(s.x1), 0.05, U(s.y1), ['#ffd36a', '#fff3b0', '#cfc6b6'], 12, { speed: 1.5, up: 2.4, size: 0.04, life: 0.5 });
+    }
+    const shotAge = t - w.shotAt;
+    const tr = w.tracer.userData;
+    if (tr.a && shotAge >= 0 && shotAge < 0.16) {
+      placeBeam(w.tracer, tr.a, tr.b);
+      w.tracer.visible = true;
+      w.tracer.material.opacity = 1 - shotAge / 0.16;
+    } else w.tracer.visible = false;
+    w.flash.visible = shotAge >= 0 && shotAge < 0.09;
+    w.flash.scale.setScalar(0.2 + 1.1 * (1 - shotAge / 0.09));
+    w.muzzleLight.intensity = shotAge >= 0 && shotAge < 0.1 ? 40 * (1 - shotAge / 0.1) : 0;
     // cat
     const c = game.cat;
     if (c) {
@@ -1396,8 +2124,8 @@ export function createRenderer3D(canvas) {
       let closest = Infinity;
       for (const r of game.rats) if (r.controller !== 'ai' && r.state === 'active') closest = Math.min(closest, distToRect(r, a.rect) / TILE);
       const vis = Math.max(0, Math.min(1, (6 - closest) / 2));
-      v.label.visible = vis > 0.02;
-      v.label.material.opacity = vis;
+      v.label.visible = true;
+      v.label.material.opacity = 0.75 + 0.25 * vis;
       const n = a.items.length;
       const near = n && players.some((r) => distToRect(r, a.rect) <= INTERACT_RANGE);
       // plain, quiet labels: "Microwave · 3", "E · grab Pizza slice", "Cupboard · locked"
@@ -1408,14 +2136,14 @@ export function createRenderer3D(canvas) {
       const bar = a.locked ? (a.lockProgress > 0 ? a.lockProgress : null) : a.progress > 0 ? a.progress : null;
       v.label.userData.set(text, {
         color: !n ? 'rgba(255,255,255,0.45)' : near ? '#1e150d' : 'rgba(255,248,236,0.92)',
-        bg: near ? 'rgba(255,214,120,0.88)' : 'rgba(12,10,8,0.38)',
+        bg: near ? 'rgba(255,214,120,0.92)' : 'rgba(26,20,14,0.85)',
         bar, barColor: a.locked ? '#e0a050' : '#9fd88a',
         weight: near ? 700 : 500,
         size: 40,
       });
       // visible food on open shelves
       if (v.itemY != null) {
-        const show = a.items.slice(0, a.kind === 'veg' ? 6 : 4);
+        const show = a.items.slice(0, a.kind === 'veg' || a.kind === 'fruit' ? 6 : 4);
         if (v.items.length !== show.length || v.items.some((s, i) => s.userData.food !== show[i])) {
           v.items.forEach((s) => w.root.remove(s));
           v.items = show.map((k, i) => {
@@ -1427,7 +2155,10 @@ export function createRenderer3D(canvas) {
               // two shelves of the crate, three per shelf
               s.position.set(cx + ((i % 3) - 1) * 0.85, i < 3 ? 0.95 : 0.15, cz + (i % 2 ? 0.25 : -0.25));
             } else if (a.kind === 'fruit') {
-              s.position.set(cx + ((i % 2) - 0.5) * 0.55, 0.6 + ((i / 2) | 0) * 0.12, cz + (((i / 2) | 0) - 0.5) * 0.45);
+              // a pile in the bowl: a ring of four, then two on top
+              // food models stand on their base: a ring of four on the cushion, then two resting on top of them
+              if (i < 4) s.position.set(cx + Math.cos(i * 1.57 + 0.5) * 0.4, 0.5, cz + Math.sin(i * 1.57 + 0.5) * 0.4);
+              else s.position.set(cx + (i === 4 ? -0.1 : 0.14), i === 4 ? 0.64 : 0.8, cz + (i === 4 ? 0.05 : -0.12));
             } else {
               // table: food on the plates
               const plates = [[0.2, 0.3], [0.8, 0.3], [0.2, 0.72], [0.8, 0.72]];
@@ -1492,11 +2223,31 @@ export function createRenderer3D(canvas) {
         const s = foodMesh(d.key);
         s.add(blobShadow(0.22, 0.22, 0.4));
         s.scale.setScalar(1.3);
-        s.position.set(U(d.x), 0, U(d.y));
+        s.position.set(U(d.x), d.h ?? 0.45, U(d.y));
         s.rotation.y = (d.x * 7 + d.y * 3) % 6.28;
+        s.userData.fall = { y: d.h ?? 0.45, vy: 0, from: d.h ?? 0.45, spin: (Math.random() - 0.5) * 9, done: false };
         w.drops.set(d, s);
         w.root.add(s);
       }
+    }
+    // falling food: gravity, a tumble, up to two bounces and a puff of crumbs on each hit
+    for (const [d, s] of w.drops) {
+      const f = s.userData.fall;
+      if (!f || f.done) continue;
+      const dt = Math.min(0.05, w.dt || 0.016);
+      f.vy -= 18 * dt;
+      f.y += f.vy * dt;
+      if (f.y <= 0) {
+        f.y = 0;
+        if (f.vy < -1.4) {
+          w.fx.emit(U(d.x), 0.05, U(d.y), ['#f3e3b3', '#e8c27a', '#c98a4b'], f.from > 1 ? 8 : 4, { speed: 0.8, up: 1.0, size: 0.035, life: 0.5 });
+          if (f.from > 1 && !f.hit) { f.hit = true; kick(0.04); }
+          f.vy = -f.vy * 0.36;
+          f.spin *= 0.4;
+        } else { f.vy = 0; f.done = true; s.rotation.x = 0; s.rotation.z = 0; }
+      }
+      s.position.y = f.y;
+      if (!f.done) { s.rotation.x += f.spin * dt; s.rotation.z += f.spin * 0.6 * dt; }
     }
     for (const [d, s] of w.drops) if (!dropSeen.has(d)) { w.root.remove(s); w.drops.delete(d); }
     // sensors
@@ -1532,12 +2283,12 @@ export function createRenderer3D(canvas) {
 
     // lighting: lights on when the human is awake
     const L = game.light;
-    hemi.intensity = 0.14 + L * 0.5;
+    hemi.intensity = 0.26 + L * 0.5;
     ceiling.intensity = L * 1.5;
     lamps.forEach((l) => (l.intensity = L * 26));
     w.room.fixtures.forEach((f) => (f.material.emissiveIntensity = 0.05 + L * 2.5));
-    moon.intensity = 0.9 * (1 - L) + 0.1;
-    scene.environmentIntensity = 0.12 + L * 0.45;
+    moon.intensity = 0.7 * (1 - L) + 0.1;
+    scene.environmentIntensity = 0.18 + L * 0.45;
     scene.background.copy(nightColor).lerp(dayColor, L);
     scene.fog.color.copy(scene.background);
     w.room.win.material.emissiveIntensity = 0.6 * (1 - L) + 0.1;
@@ -1598,13 +2349,16 @@ export function createRenderer3D(canvas) {
     } else if (r.state === 'hidden') {
       back = 0.1; height = 0.3; // peeking out of the hole
     }
+    const el = r.state === 'active' || r.state === 'stuck' ? r.elev || 0 : 0; // up on the counter or table
+    height += el;
     const desired = new THREE.Vector3(fx - Math.cos(yaw) * back, height, fz - Math.sin(yaw) * back);
-    const look = new THREE.Vector3(fx + Math.cos(yaw) * 3, (r.state === 'hidden' ? 0.6 : 0.35) + Math.tan(pitch) * 3, fz + Math.sin(yaw) * 3);
+    const look = new THREE.Vector3(fx + Math.cos(yaw) * 3, el + (r.state === 'hidden' ? 0.6 : 0.35) + Math.tan(pitch) * 3, fz + Math.sin(yaw) * 3);
     const pos = clampCamera(game, new THREE.Vector3(fx, height, fz), desired);
     // backed against a wall: rise up and look down over the rat instead of clipping into it
     const got = Math.hypot(pos.x - fx, pos.z - fz);
     if (r.state !== 'hidden' && got < back - 0.05) {
       pos.y = height + (back - got) * 1.1;
+      if (el > 0.5 && pos.z < 2.2) pos.y = Math.min(pos.y, 4.5); // stay under the wall cabinets
       const minBack = 0.35;
       if (got < minBack) {
         pos.x = fx - Math.cos(yaw) * minBack;
@@ -1620,6 +2374,7 @@ export function createRenderer3D(canvas) {
     st.pos.lerp(pos, k);
     st.look.lerp(look, k);
     cam.position.copy(st.pos);
+    if (shakeAmp > 0.003) cam.position.add(new THREE.Vector3((Math.random() - 0.5) * shakeAmp, (Math.random() - 0.5) * shakeAmp * 0.7, (Math.random() - 0.5) * shakeAmp));
     cam.lookAt(st.look);
     cam.updateProjectionMatrix();
     const glow = ratGlows[idx];
@@ -1651,6 +2406,7 @@ export function createRenderer3D(canvas) {
     adapt(dt);
     const t = game.time;
     syncWorld(game, t);
+    world.ambient.update(game, t, dt);
     syncCreatures(game, t);
     syncVacuum(game, t);
     const W = canvas.clientWidth, H = canvas.clientHeight;

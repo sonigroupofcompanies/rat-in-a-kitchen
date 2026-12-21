@@ -24,8 +24,7 @@ export default function HowTo({ onBack }) {
               <tr><td>Overhead view</td><td><kbd>V</kbd> toggles — then <kbd>W A S D</kbd> move in map directions</td></tr>
               <tr><td>Grab food (one press) · pick up · help · free a friend · drop</td><td><kbd>E</kbd> / <kbd>Space</kbd> / left click (P2: <kbd>Enter</kbd>)</td></tr>
               <tr><td>Dig tunnel (hold) · enter a hole</td><td><kbd>Q</kbd> / right click (P2: <kbd>Right Shift</kbd> / <kbd>.</kbd>)</td></tr>
-              <tr><td>Switch rat (Squad)</td><td><kbd>Tab</kbd></td></tr>
-              <tr><td>Squad orders</td><td><kbd>1</kbd> Steal · <kbd>2</kbd> Follow me · <kbd>3</kbd> Hide</td></tr>
+              <tr><td>Teammate orders (room host)</td><td><kbd>1</kbd> Steal · <kbd>2</kbd> Follow me · <kbd>3</kbd> Hide · <kbd>4</kbd> Distract</td></tr>
               <tr><td>Pause</td><td><kbd>Esc</kbd> / <kbd>P</kbd></td></tr>
               <tr><td>Controls in-game · fullscreen</td><td><kbd>H</kbd> · <kbd>F</kbd></td></tr>
             </tbody>
@@ -37,8 +36,11 @@ export default function HowTo({ onBack }) {
             <li><b>Dig</b> through the walls or the floor (hold <kbd>Q</kbd>). Every tunnel connects to your nest, so you can drop food in it.</li>
             <li><b>Tunnels:</b> press <kbd>Q</kbd> at a hole to hide underground, pick an exit with the arrows, then pop out with <kbd>E</kbd>.</li>
             <li><b>Under the table</b> nobody can see you, and the cat can&apos;t follow.</li>
+            <li>🥫 <b>Knock things over:</b> stand in front of a counter with a mug, tin cans, plates, a jar or a glass and press <kbd>E</kbd>. The crash is loud — it can pull the human away from where you are heading, but it also raises suspicion while they sleep.</li>
+            <li>🧗 <b>Climb:</b> press <kbd>C</kbd> under or beside the table to climb a leg, or at a glowing ring to climb the dish towel, power cord or open drawers up onto the counter. Up there you are safe from the cat and traps, and you can knock things over or raid the cupboards from above — but Roger can see you, and he will swat you off if he can reach. Press <kbd>C</kbd> again to jump down.</li>
+            <li>🦷 <b>Gnaw:</b> hold <kbd>G</kbd> next to the wooden rack, pantry, cupboards, or the plastic fruit basket and bin to chew a hideout into them (3 per night). They join your tunnels for hiding, but food can only be delivered to the nest or a tunnel you dug. Gnawing is noisy, and Roger can board a hideout up. Next to a baseboard, <kbd>G</kbd> chews a new tunnel (uses a dig).</li>
             <li><b>Teamwork:</b> two rats steal faster, break 🔒 child-locks quickly, carry heavy food 🍉🎂 at full speed, and pull each other out of glue.</li>
-            <li>Play <b>Solo</b> if you like doing things your own way, <b>Squad</b> with AI buddies, or <b>Co-op</b> with a friend.</li>
+            <li>Play <b>Solo</b> if you like doing things your own way, <b>Co-op</b> with a friend on one keyboard, or <b>Online Squad</b>: share a room code (like RAT753) with up to 3 friends.</li>
           </ul>
         </section>
         <section className="card">

@@ -31,7 +31,8 @@ export default function LevelSelect({ player, mode, onPick, onBack }) {
                 {l.locked > 0 && <span>🔒×{l.locked}</span>}
                 {l.sensors > 0 && <span>🚨×{l.sensors}</span>}
                 {l.cat && <span>🐈</span>}
-                <span>⛏×{l.digs}</span>
+                {l.n >= 3 && <span title="The human has a pellet gun">🔫</span>}
+                <span title={`You can dig ${l.digs} new tunnel${l.digs === 1 ? '' : 's'} this night`}>⛏×{l.digs}</span>
               </div>
               <div className="stars">{[1, 2, 3].map((s) => (best?.stars >= s ? '★' : '☆')).join('')}</div>
               {best?.score > 0 && <div className="best">Best {best.score}</div>}

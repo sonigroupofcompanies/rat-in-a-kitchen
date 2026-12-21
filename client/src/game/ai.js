@@ -1,15 +1,17 @@
-import { TILE, UNDER } from './constants';
+import { TILE, UNDER, RAT_RADIUS } from './constants';
 import { FOOD } from './food';
-import { tileAt, toTile, center } from './map';
+import { tileAt, toTile, center, CLIMB_SPOTS, GNAW } from './map';
 
 // AI teammates produce the same input shape a keyboard player does.
-const blank = () => ({ mx: 0, my: 0, act: false, actP: false, dig: false, digP: false, nav: 0, anyDirP: false });
+// Switches for the newer tactics (the balance simulator turns them off one by one to measure each).
+export const AI_FEATURES = { climb: true, gnaw: true, knock: true, climbStrict: true };
+const blank = () => ({ mx: 0, my: 0, act: false, actP: false, dig: false, digP: false, gnaw: false, gnawP: false, climbP: false, nav: 0, anyDirP: false });
 const d2 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
 function inDanger(g, r) {
   const h = g.human;
   if (h.present && h.state !== 'leaving') {
-    if (h.state === 'chase' && h.chaseId === r.id) return true;
+    if ((h.state === 'chase' || h.state === 'aim') && h.chaseId === r.id) return true;
     if (d2(h, r) < TILE * 6 && g.los(h.x, h.y, r.x, r.y)) return true;
   }
   const v = g.vacuum;
@@ -57,15 +59,96 @@ function holeTile(h) {
 function nearestHole(g, r) {
   let best = null, bd = Infinity;
   for (const h of g.openHoles()) {
+    if (h.type === 'gnaw') continue; // hideouts only: no food is delivered there
     const d = Math.hypot(h.mx - r.x, h.my - r.y);
     if (d < bd) { bd = d; best = h; }
   }
   return best;
 }
 
+
+// ---------------------------------------------------------------- climbing, gnawing and knocking things over
+const rectGap = (a, r) => Math.hypot(Math.max(a.rect.x - r.x, 0, r.x - (a.rect.x + a.rect.w)), Math.max(a.rect.y - r.y, 0, r.y - (a.rect.y + a.rect.h)));
+
+/** Up a towel, cord or drawer stack: the cat and the vacuum cannot reach a rat up there. (The human can, so he is no reason to climb.) */
+function climbRefuge(g, r) {
+  if (!AI_FEATURES.climb || r.carrying || r.lvl || r.climb) return null;
+  const ts = [g.cat && g.cat.state !== 'nap' ? g.cat : null, g.vacuum].filter(Boolean);
+  if (!ts.length) return null;
+  const h = g.human;
+  if (h.present && h.state !== 'leaving' && d2(h, r) < TILE * 9) return null;
+  let best = null, bd = Infinity;
+  for (const sp of CLIMB_SPOTS) {
+    const p = { x: sp.x * TILE, y: sp.y * TILE };
+    const d = d2(r, p);
+    if (d > TILE * 5 || d >= bd) continue;
+    if (ts.some((t) => d2(t, p) < d)) continue; // the threat would get there first
+    bd = d;
+    best = { p, tile: { x: toTile(p.x), y: toTile(p.y) } };
+  }
+  return best;
+}
+
+/** Up on a surface: come back down when the human is near (he shoots climbers) or the cat / vacuum have wandered off. */
+function perch(g, r, inp, dt) {
+  const ai = r.ai, h = g.human;
+  ai.perchT = (ai.perchT || 0) + dt;
+  const humanClose = h.present && h.state !== 'leaving' && d2(h, r) < TILE * 10;
+  const pestClose = (g.cat && g.cat.state !== 'nap' && d2(g.cat, r) < TILE * 7) || (g.vacuum && d2(g.vacuum, r) < TILE * 5);
+  if ((humanClose && ai.perchT > 0.4) || (!pestClose && ai.perchT > 2.5) || ai.perchT > 14) {
+    inp.climbP = true;
+    ai.perchT = 0;
+    ai.goal = null;
+    ai.think = 0;
+  }
+  return inp;
+}
+
+/** While the human is asleep, chew a hideout into a wooden rack or plastic basket that is far from any hole. */
+function gnawPlan(g, r) {
+  if (!AI_FEATURES.gnaw || g.human.present || g.time < 8 || g.gnawsLeft <= 1 || g.command === 'follow' || g.command === 'hide') return null;
+  if (g.rats.some((o) => o !== r && o.ai.goal && o.ai.goal.type === 'gnaw')) return null;
+  if (Math.random() > 0.06) return null; // not every rat, not every second
+  const holes = g.openHoles();
+  let best = null, bd = Infinity;
+  for (const a of g.appliances) {
+    if (!GNAW[a.kind] || a.gnawed || !a.access.length) continue;
+    const cx = a.rect.x + a.rect.w / 2, cy = a.rect.y + a.rect.h / 2;
+    if (holes.some((h) => Math.hypot(h.mx - cx, h.my - cy) < TILE * 7)) continue; // already a way out nearby
+    const d = Math.hypot(cx - r.x, cy - r.y);
+    if (d < bd && d < TILE * 18) { bd = d; best = a; }
+  }
+  if (!best) return null;
+  let tile = best.access[0], td = Infinity;
+  for (const t of best.access) { const d = Math.hypot(center(t.x) - r.x, center(t.y) - r.y); if (d < td) { td = d; tile = t; } }
+  return { app: best, tile };
+}
+
+/** Knock something off the counter far from teammates, so the awake human walks over to look instead of at them. */
+function knockPlan(g, r) {
+  const h = g.human;
+  if (!AI_FEATURES.knock || !h.present || ['chase', 'aim', 'leaving'].includes(h.state) || (r.ai.cool || 0) > 0) return null;
+  const mates = g.rats.filter((o) => o !== r && o.state === 'active');
+  const ordered = g.command === 'distract';
+  const needed = ordered || mates.some((o) => (o.carrying || o.working) && d2(o, h) < TILE * 8);
+  if (!needed) return null;
+  let best = null, bd = Infinity;
+  for (const p of g.props) {
+    if (p.state !== 'up') continue;
+    if (g.rats.some((o) => o !== r && o.ai.goal && o.ai.goal.type === 'knock' && o.ai.goal.prop === p)) continue;
+    const land = { x: p.land.x * TILE, y: p.land.y * TILE };
+    if (d2(land, h) > TILE * 10.5) continue;                       // too far: he would not hear it
+    if (mates.some((o) => d2(land, o) < TILE * 7)) continue;       // it would pull him toward the thieves
+    const spot = { x: p.x * TILE, y: 3.2 * TILE };
+    const d = d2(r, spot);
+    if (d < bd && d < TILE * 16) { bd = d; best = p; }
+  }
+  return best;
+}
+
 function plan(g, r, danger) {
   const ai = r.ai;
-  const leader = g.rats.find((o) => o.controller === 'p1');
+  const leader = g.rats.find((o) => o.controller !== 'ai' && o.state !== 'dead');
   const underNow = tileAt(g.grid, toTile(r.x), toTile(r.y)) === UNDER;
 
   if (r.carrying) {
@@ -104,6 +187,14 @@ function plan(g, r, danger) {
     // under the table nobody can see or reach you — stay put
     if (underNow) { ai.goal = { type: 'wait' }; return; }
     const ref = bestRefuge(g, r);
+    const up = climbRefuge(g, r);
+    // climbing is the last resort: a hole or the space under the table is the better escape when one is close
+    const catOnMe = g.cat && g.cat.state === 'chase' && g.cat.chaseId === r.id;
+    if (up && (!ref || d2(r, ref) > TILE * 9) && (!AI_FEATURES.climbStrict || catOnMe)) {
+      ai.goal = { type: 'climb', p: up.p };
+      ai.path = g.ratPath(r, up.tile.x, up.tile.y);
+      return;
+    }
     if (ref && ref.hole) {
       ai.goal = { type: 'hide', hole: ref.hole };
       ai.path = g.ratPath(r, ref.hole.fx, ref.hole.fy);
@@ -131,6 +222,14 @@ function plan(g, r, danger) {
     return;
   }
 
+  // distract him with a crash (ordered, or when a teammate is working under his nose)
+  const kp = knockPlan(g, r);
+  if (kp) {
+    ai.goal = { type: 'knock', prop: kp };
+    ai.path = g.ratPath(r, Math.max(1, Math.round(kp.x)), 3);
+    return;
+  }
+
   if (g.command === 'follow' && leader && leader !== r) {
     ai.goal = { type: 'follow', rat: leader };
     ai.path = d2(leader, r) > TILE * 2 ? g.ratPath(r, toTile(leader.x), toTile(leader.y)) : [];
@@ -141,6 +240,13 @@ function plan(g, r, danger) {
   if (drop) {
     ai.goal = { type: 'pick', drop };
     ai.path = g.ratPath(r, toTile(drop.x), toTile(drop.y));
+    return;
+  }
+
+  const gp = gnawPlan(g, r);
+  if (gp) {
+    ai.goal = { type: 'gnaw', app: gp.app };
+    ai.path = g.ratPath(r, gp.tile.x, gp.tile.y);
     return;
   }
 
@@ -236,6 +342,9 @@ function aiDecide(g, r, dt) {
     return inp;
   }
   if (r.helping != null) return inp;
+  if ((ai.cool || 0) > 0) ai.cool -= dt;
+  if (r.climb) return inp;                       // mid-climb
+  if (r.lvl) return perch(g, r, inp, dt);       // up on a surface
   const danger = inDanger(g, r);
 
   if (r.state === 'hidden') {
@@ -253,7 +362,7 @@ function aiDecide(g, r, dt) {
   }
 
   ai.think -= dt;
-  if (danger && ai.goal && !['hide', 'deliver', 'wait', 'drop', 'cover'].includes(ai.goal.type)) ai.think = 0;
+  if (danger && ai.goal && !['hide', 'deliver', 'wait', 'drop', 'cover', 'climb'].includes(ai.goal.type)) ai.think = 0;
   if (r.carrying && ai.goal && ai.goal.type !== 'deliver' && ai.goal.type !== 'drop') ai.think = 0;
   if (ai.think <= 0 || !ai.goal) {
     ai.think = 0.35 + Math.random() * 0.2;
@@ -322,6 +431,33 @@ function aiDecide(g, r, dt) {
         const cy = Math.min(Math.max(r.y, a.rect.y), a.rect.y + a.rect.h);
         steer(inp, r, ai.path, ai.path.length ? null : { x: cx, y: cy });
       }
+      break;
+    }
+    case 'climb': {
+      if (d2(r, goal.p) < 22) { inp.climbP = true; ai.perchT = 0; ai.think = 0.8; }
+      else steer(inp, r, ai.path, goal.p);
+      inp.sprint = danger;
+      break;
+    }
+    case 'gnaw': {
+      const a = goal.app;
+      if (a.gnawed || g.human.present || g.gnawsLeft <= 0) { ai.think = 0; break; }
+      if (r.gnaw || rectGap(a, r) < RAT_RADIUS + 5) {
+        inp.gnaw = true;                // hold G
+        inp.gnawP = !r.gnaw;            // press it once to start
+        ai.think = Math.max(ai.think, 0.3);
+      } else {
+        const cx = Math.min(Math.max(r.x, a.rect.x), a.rect.x + a.rect.w);
+        const cy = Math.min(Math.max(r.y, a.rect.y), a.rect.y + a.rect.h);
+        steer(inp, r, ai.path, ai.path.length ? null : { x: cx, y: cy });
+      }
+      break;
+    }
+    case 'knock': {
+      const p = goal.prop;
+      if (p.state !== 'up') { ai.cool = 12; ai.think = 0; break; }
+      if (g.propNear(r) === p) { inp.actP = true; ai.cool = 12; ai.think = 0; }
+      else steer(inp, r, ai.path, ai.path.length ? null : { x: p.x * TILE, y: 3.2 * TILE });
       break;
     }
     case 'idle':

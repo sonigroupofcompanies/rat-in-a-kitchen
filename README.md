@@ -41,7 +41,7 @@ re-export with the same names (model faces +X, rat fur material named `Fur`).
   into any tunnel; press Q at a hole to hide underground and pop out at another hole.
 - **Teamwork:** two rats steal faster, break locks, carry heavy food at full speed and free
   each other from glue. Hide under the table — humans and cats can't see or reach you there.
-- **Modes:** Solo · Rat Squad (you + 2 AI rats, Tab to switch, 1/2/3 orders) · 2-player co-op (split screen).
+- **Modes:** Solo · 2-player co-op (split screen) · Online Squad (room code, up to 4 players).
 
 ## Controls
 | | Player 1 | Player 2 (co-op) |
@@ -52,6 +52,18 @@ re-export with the same names (model faces +X, rat fur material named `Fur`).
 | Grab food · pick up · help · free · drop | E / Space / left click (one press) | Enter |
 | Dig (hold) / enter a hole | Q / right click | Right Shift |
 | Overhead map · help · fullscreen · pause | V · H · F · Esc (sensitivity in the pause menu) | |
+
+## Online squad (room codes)
+
+Pick **Online Squad**, then **Create room**: the server makes a code like `RAT753`. Friends choose Online Squad → **Join** and type it.
+Rooms hold 2–4 rats and people can join mid-night. A seat nobody is sitting in is still played by a computer-controlled rat, so a night is never short-handed.
+
+How it works: the **host's browser runs the game** and streams a snapshot ~15×/s; guests send only their controls. The server (`server/src/rooms.js`, a small
+dependency-free WebSocket endpoint at `/ws`) makes codes, assigns seats and relays messages. The host leaving ends the room. If you deploy behind a proxy, it must
+pass WebSocket upgrades on `/ws`; set `ALLOWED_ORIGINS` (comma-separated) if the page is served from a different origin than the API.
+
+Headless checks: `server` rooms are exercised by connecting real WebSocket clients; `client/tools/sim/nettest.sh` checks host↔guest sync;
+`client/tools/sim/run.sh` and `scenario.sh` are the balance simulators.
 
 ## API
 - `POST /api/players {name}` – create / log in

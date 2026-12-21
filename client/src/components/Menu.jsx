@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { login, serverStatus } from '../api';
 import { MODES } from '../game/constants';
+import RatLogo from './RatLogo';
 
 export default function Menu({ player, setPlayer, mode, setMode, onPlay, onHowTo, onBoard, onLogout, onIntro }) {
   const [name, setName] = useState('');
@@ -22,7 +23,7 @@ export default function Menu({ player, setPlayer, mode, setMode, onPlay, onHowTo
   return (
     <div className="screen menu">
       <div className="title">
-        <div className="title-rat">🐀</div>
+        <div className="title-rat"><RatLogo /></div>
         <h1>Rat in a Kitchen</h1>
         <p className="tagline">Sneak out of the hole. Raid the fridge. Don&apos;t get stomped.</p>
       </div>
@@ -46,7 +47,7 @@ export default function Menu({ player, setPlayer, mode, setMode, onPlay, onHowTo
           <div className="modes">
             {Object.entries(MODES).map(([k, m]) => (
               <button key={k} className={`mode ${mode === k ? 'on' : ''}`} onClick={() => setMode(k)}>
-                <div className="mode-icon">{k === 'solo' ? '🐀' : k === 'squad' ? '🐀🐀🐀' : '🐀🎮🐀'}</div>
+                <div className="mode-icon">{k === 'solo' ? '🐀' : k === 'online' ? '🌐🐀🌐' : '🐀🎮🐀'}</div>
                 <div className="mode-name">{m.label}</div>
                 <div className="mode-desc">{m.desc}</div>
               </button>
@@ -61,6 +62,7 @@ export default function Menu({ player, setPlayer, mode, setMode, onPlay, onHowTo
         <button className="btn" onClick={onHowTo}>📖 How to play</button>
         <button className="btn" onClick={onBoard}>🏆 Leaderboard</button>
       </div>
+      <div className="studio-credit"><span>A game by</span> <b>Perlevel</b></div>
       <div className="status">
         {status == null ? 'Checking server…' : status.ok
           ? status.db === 'mongodb' ? '🟢 Online · progress saved to MongoDB' : '🟡 Server online · MongoDB not connected (progress kept in memory)'

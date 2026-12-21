@@ -55,7 +55,7 @@ function once(key, make) {
 // ---------------------------------------------------------------- floor tiles
 function floorSet() {
   return once('floor', () => {
-    const N = 4, S = 256, W = N * S;
+    const N = 6, S = 256, W = N * S; // 6x6 tiles per texture: 40 and 22 are both whole multiples, so tiles stay aligned
     const r = rng(42);
     const [cc, c] = canvas(W, W);
     const [rc, rgh] = canvas(W, W);
@@ -100,6 +100,36 @@ function floorSet() {
         bmp.fillStyle = '#fff';
         bmp.fillRect(px + 2, py + 2, sz - 4, sz - 4);
       }
+    // wear: soft grime pooling, duller (rougher) where it sits, plus fine scuffs.
+    // Drawn at wrapped offsets so the texture still tiles without seams, and it breaks up the repeat.
+    const wrap = [-W, 0, W];
+    for (let i = 0; i < 110; i++) {
+      const x = r() * W, y = r() * W, rad = 28 + r() * 120, a = 0.035 + r() * 0.07;
+      for (const dx of wrap) for (const dy of wrap) {
+        const cx = x + dx, cy = y + dy;
+        if (cx + rad < 0 || cy + rad < 0 || cx - rad > W || cy - rad > W) continue;
+        const gd = c.createRadialGradient(cx, cy, 0, cx, cy, rad);
+        gd.addColorStop(0, `rgba(58,44,30,${a})`);
+        gd.addColorStop(1, 'rgba(58,44,30,0)');
+        c.fillStyle = gd;
+        c.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+        const gr2 = rgh.createRadialGradient(cx, cy, 0, cx, cy, rad);
+        gr2.addColorStop(0, `rgba(255,255,255,${a * 3})`);
+        gr2.addColorStop(1, 'rgba(255,255,255,0)');
+        rgh.fillStyle = gr2;
+        rgh.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+      }
+    }
+    c.lineCap = 'round';
+    for (let i = 0; i < 160; i++) {
+      const x = r() * W, y = r() * W, len = 10 + r() * 34, ang = r() * Math.PI;
+      c.strokeStyle = `rgba(255,255,255,${0.05 + r() * 0.08})`;
+      c.lineWidth = 0.6 + r() * 0.8;
+      c.beginPath();
+      c.moveTo(x, y);
+      c.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+      c.stroke();
+    }
     grain(c, W, W, 10, 3);
     grain(rgh, W, W, 18, 4);
     bmp.filter = 'blur(2px)';
@@ -232,10 +262,20 @@ export function paintMaterial(color = '#d8ccb2', repeat = [6, 2]) {
     c.fillRect(0, 0, S, S);
     const r = rng(23);
     for (let i = 0; i < 400; i++) {
-      c.fillStyle = `rgba(0,0,0,${r() * 0.014})`;
+      c.fillStyle = `rgba(0,0,0,${r() * 0.026})`;
       c.beginPath();
       c.arc(r() * S, r() * S, 4 + r() * 30, 0, Math.PI * 2);
       c.fill();
+    }
+    // faint vertical streaks (old drips / roller marks), drawn wrapped so the tile stays seamless
+    for (let i = 0; i < 26; i++) {
+      const x = r() * S, w = 2 + r() * 10, h = 80 + r() * 330, y = r() * S;
+      const gd = c.createLinearGradient(0, y, 0, y + h);
+      gd.addColorStop(0, 'rgba(70,52,30,0)');
+      gd.addColorStop(0.35, `rgba(70,52,30,${0.025 + r() * 0.035})`);
+      gd.addColorStop(1, 'rgba(70,52,30,0)');
+      c.fillStyle = gd;
+      for (const dy of [-S, 0, S]) c.fillRect(x, y + dy, w, h);
     }
     grain(c, S, S, 14, 6);
     return cc;

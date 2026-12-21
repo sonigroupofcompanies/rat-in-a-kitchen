@@ -118,6 +118,26 @@ export function drawMinimap(ctx, game) {
     const cx = a.rect.x + a.rect.w / 2, cy = a.rect.y + a.rect.h / 2;
     dot(ctx, cx, cy, 9, a.locked ? C.lock : C.food, true);
   }
+  // tunnel network: curved earth-coloured paths from the nest to every open hole
+  const nestHole = game.holes[0];
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (const h of game.holes) {
+    if (h === nestHole || !h.open) continue;
+    const mx = (nestHole.mx + h.mx) / 2, my = (nestHole.my + h.my) / 2;
+    const dx = h.mx - nestHole.mx, dy = h.my - nestHole.my, len = Math.hypot(dx, dy) || 1;
+    const bend = Math.min(60, len * 0.18);
+    const cx = mx + (-dy / len) * bend, cy = my + (dx / len) * bend;
+    ctx.strokeStyle = 'rgba(70,44,22,0.8)';
+    ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.moveTo(nestHole.mx, nestHole.my); ctx.quadraticCurveTo(cx, cy, h.mx, h.my); ctx.stroke();
+    ctx.strokeStyle = 'rgba(205,160,104,0.85)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([10, 9]);
+    ctx.beginPath(); ctx.moveTo(nestHole.mx, nestHole.my); ctx.quadraticCurveTo(cx, cy, h.mx, h.my); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
   // holes
   for (const h of game.holes) {
     if (!h.open) {
@@ -161,7 +181,7 @@ export function drawMinimap(ctx, game) {
   if (h.present) {
     if (h.state !== 'leaving') {
       const range = game.level.vision * TILE;
-      const alarm = h.state === 'chase' ? 1 : h.alert || 0;
+      const alarm = h.state === 'chase' || h.state === 'aim' ? 1 : h.alert || 0;
       const r = Math.round(255), gg = Math.round(230 - alarm * 170), b = Math.round(140 - alarm * 100);
       ctx.fillStyle = `rgba(${r},${gg},${b},${0.16 + alarm * 0.14})`;
       ctx.beginPath(); ctx.moveTo(h.x, h.y); ctx.arc(h.x, h.y, range, h.dir - 0.72, h.dir + 0.72); ctx.closePath(); ctx.fill();
@@ -173,7 +193,15 @@ export function drawMinimap(ctx, game) {
       ctx.beginPath(); ctx.arc(h.searchPos.x, h.searchPos.y, TILE * 1.5, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
     }
-    dot(ctx, h.x, h.y, 16, h.state === 'chase' ? '#ff5a4a' : C.human, true);
+    if (h.state === 'aim' && h.aim) {
+      // the pellet's aim point: a red ring that tightens, and a line from the gun
+      const k = Math.min(1, h.aim.t / h.aim.time);
+      ctx.strokeStyle = h.aim.lock ? '#ff3b30' : '#ffb04a';
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(h.x, h.y); ctx.lineTo(h.aim.px, h.aim.py); ctx.stroke();
+      ctx.beginPath(); ctx.arc(h.aim.px, h.aim.py, 34 - k * 20, 0, Math.PI * 2); ctx.stroke();
+    }
+    dot(ctx, h.x, h.y, 16, h.state === 'chase' || h.state === 'aim' ? '#ff5a4a' : C.human, true);
   }
   if (game.cat) dot(ctx, game.cat.x, game.cat.y, 11, game.cat.state === 'chase' ? '#ff5a4a' : C.cat, true);
   if (game.vacuum) dot(ctx, game.vacuum.x, game.vacuum.y, 12, C.vac, true);
@@ -186,7 +214,7 @@ export function drawMinimap(ctx, game) {
       dot(ctx, r.x, r.y, 9, hidden ? 'rgba(217,221,227,0.35)' : C.mate, true);
       if (r.carrying) dot(ctx, r.x, r.y, 4, C.food);
     } else {
-      const col = r.controller === 'p2' ? C.p2 : C.me;
+      const col = r.controller === game.localSlot ? C.me : C.p2;
       if (hidden) dot(ctx, r.x, r.y, 10, col);
       else arrow(ctx, r.x, r.y, r.dir, 22, col);
       if (r.carrying) dot(ctx, r.x, r.y, 5, C.food);

@@ -1,12 +1,15 @@
 import {
   TILE, COLS, ROWS, FLOOR, WALL, SOLID, UNDER, RAT_RADIUS, RAT_SPEED, HUMAN_RADIUS, CAT_RADIUS,
-  NEST_TILE, DOOR_TILE, MODES, RAT_LOOKS,
+  NEST_TILE, DOOR_TILE, MODES, RAT_LOOKS, ONLINE_MUL,
 } from './constants';
 import { LEVELS, awakeWindows } from './levels';
 import { FOOD } from './food';
-import { APPLIANCE_DEFS, HUMAN_POIS, SENSOR_SPOTS, buildGrid, tileAt, toTile, center } from './map';
+import { APPLIANCE_DEFS, PROP_DEFS, HUMAN_POIS, SEARCH_SPOTS, GNAW, SURFACES, CLIMB_SPOTS, SENSOR_SPOTS, buildGrid, tileAt, toTile, center } from './map';
 import { findPath } from './pathfinding';
 import { aiInput } from './ai';
+import { ROGER } from './story';
+
+const ENABLE_CLIMB = true;
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[(Math.random() * arr.length) | 0];
@@ -40,7 +43,11 @@ export const INTERACT_RANGE = 22;
 const STEAL_SPEED = 0.4;
 
 export class Game {
-  constructor({ levelNum, mode, onEvent }) {
+  /**
+   * Online squads: `squad` = how many rats, `controllers[i]` = 'p1' (host) | 'n1'.. (remote players) | 'ai',
+   * `names[i]` = player name shown over the rat. `localSlot` = which controller this screen plays.
+   */
+  constructor({ levelNum, mode, onEvent, squad, controllers, names }) {
     const level = LEVELS[levelNum - 1];
     this.level = level;
     this.mode = mode;
@@ -48,7 +55,10 @@ export class Game {
     this.grid = buildGrid();
     this.time = 0;
     this.duration = level.duration;
-    this.target = Math.round((level.target * MODES[mode].targetMul) / 5) * 5;
+    this.squad = mode === 'online' ? Math.max(2, Math.min(4, squad || 3)) : MODES[mode].rats;
+    this.localSlot = 'p1';
+    const mul = mode === 'online' ? ONLINE_MUL[this.squad] : MODES[mode].targetMul;
+    this.target = Math.round((level.target * mul) / 5) * 5;
     this.windows = awakeWindows(level);
     this.extraWake = 0;
     this.awake = false;
@@ -58,10 +68,13 @@ export class Game {
     this.caught = 0;
     this.lives = mode === 'solo' ? 3 : mode === 'coop' ? 4 : 5;
     this.digsLeft = level.digs;
+    this.gnawsLeft = 3; // hideouts a rat can chew into wood and plastic per night
     this.suspicion = 0;
     this.light = 0;
     this.texts = [];
     this.drops = [];
+    this.props = PROP_DEFS.map((d) => ({ ...d, state: 'up', t: 0 })); // knockable objects: up -> fall -> down
+    this.dripT = 3;
     this.over = null;
     this.command = 'steal';
     this.nextId = 1;
@@ -91,11 +104,13 @@ export class Game {
       .slice(0, level.sensors)
       .map((s) => ({ x: s.x * TILE, y: s.y * TILE, r: s.r * TILE, on: 0 }));
 
-    const n = MODES[mode].rats;
+    const n = this.squad;
     this.rats = [];
     for (let i = 0; i < n; i++) {
-      const controller = i === 0 ? 'p1' : mode === 'coop' ? 'p2' : 'ai';
-      this.rats.push(this.makeRat(i, controller));
+      const controller = controllers?.[i] || (i === 0 ? 'p1' : mode === 'coop' ? 'p2' : 'ai');
+      const rat = this.makeRat(i, controller);
+      if (names?.[i]) rat.pname = names[i];
+      this.rats.push(rat);
     }
 
     this.human = {
@@ -103,7 +118,13 @@ export class Game {
       dir: -Math.PI / 2, path: [], wait: 0, chaseId: null, lostT: 0, lastSeen: null, trapT: 0,
       plugHole: null, plugT: 0, stomp: 0, anim: 0, replan: 0, lastPoi: -1, say: null, sayT: 0,
       alert: 0, alertId: null, alertPos: null, alertSaid: false, searchPos: null,
+      // pellet gun (from night 3): aim = { rid, t, time, px, py, lock } while lining up a shot
+      aim: null, gunCd: 0,
+      // searching: queue of spots to check, the spot being walked to / looked at, and when each spot was last visited
+      search: null, cur: null, look: null, visits: {}, treeT: 0, treeSaid: false, resume: null,
     };
+    this.hasGun = level.n >= 3;
+    this.shots = []; // recent pellet tracers for the renderer: { x0, y0, x1, y1, t, hit }
     this.cat = level.cat
       ? { x: center(30), y: center(8), dir: Math.PI, state: 'wander', path: [], wait: 1, chaseId: null, chaseT: 0, napT: 0, replan: 0, anim: 0 }
       : null;
@@ -176,7 +197,7 @@ export class Game {
       id: i, ...look, controller,
       x: center(1) + 4, y: center(NEST_TILE.y + (i === 0 ? 0 : i === 1 ? -1 : 1)),
       dir: 0, state: 'active', carrying: null, helping: null, helper: null, stuck: 0, respawn: 0,
-      invuln: 1.5, autoSteal: null, stamina: 1, sprinting: false, dizzy: false, working: null, digging: null, moving: false, anim: 0, holeSel: 0, tunnelT: 0, exitHole: null,
+      invuln: 1.5, lvl: null, elev: 0, climb: null, gnaw: null, autoSteal: null, stamina: 1, sprinting: false, dizzy: false, working: null, digging: null, moving: false, anim: 0, holeSel: 0, tunnelT: 0, exitHole: null,
       ai: { think: 0, goal: null, path: [], hideT: 0 },
     };
   }
@@ -267,29 +288,24 @@ export class Game {
     this.onEvent({ type: 'sfx', name });
   }
   float(x, y, text, color = '#fff') {
-    this.texts.push({ x, y, text, color, t: 1.6 });
+    this.texts.push({ id: this.nextId++, x, y, text, color, t: 1.6 });
   }
 
   // ---------- public controls ----------
-  switchRat() {
-    if (this.mode !== 'squad') return;
-    const cur = this.rats.findIndex((r) => r.controller === 'p1');
-    for (let k = 1; k <= this.rats.length; k++) {
-      const nxt = this.rats[(cur + k) % this.rats.length];
-      if (nxt.state !== 'dead') {
-        this.rats[cur].controller = 'ai';
-        this.rats[cur].ai = { think: 0, goal: null, path: [], hideT: 0 };
-        nxt.controller = 'p1';
-        this.sfx('switch');
-        return;
-      }
-    }
+  /** Online: give a rat to a remote player (slot 'n1'...) or hand it back to the AI. */
+  setSeat(i, controller, name) {
+    const r = this.rats[i];
+    if (!r) return;
+    r.controller = controller;
+    r.pname = controller === 'ai' ? undefined : name;
+    if (controller === 'ai') r.ai = { think: 0, goal: null, path: [], hideT: 0 };
+    r.autoSteal = null;
   }
 
   setCommand(cmd) {
-    if (this.mode !== 'squad' || this.command === cmd) return;
+    if (this.mode !== 'online' || this.command === cmd) return;
     this.command = cmd;
-    const label = { steal: '🧀 Steal food!', follow: '🐾 Follow me!', hide: '🕳️ Hide in the holes!' }[cmd];
+    const label = { steal: '🧀 Steal food!', follow: '🐾 Follow me!', hide: '🕳️ Hide in the holes!', distract: '🔔 Distract the human!' }[cmd];
     this.toast(`Order: ${label}`, 2);
     this.rats.forEach((r) => (r.ai.think = 0));
   }
@@ -298,17 +314,21 @@ export class Game {
   update(dt, input) {
     if (this.over) return;
     dt = Math.min(dt, 0.05);
+    if (this.supply == null) { // total food stocked tonight: star thresholds depend on it
+      this.supply = 0;
+      for (const a of this.appliances) for (const k of a.items || []) this.supply += FOOD[k].value;
+    }
     this.time += dt;
-    if (input.tabP) this.switchRat();
     if (input.cmd) this.setCommand(input.cmd);
 
     this.updateSchedule(dt);
     for (const a of this.appliances) a.workers = [];
     for (const r of this.rats) {
-      const inp = r.controller === 'p1' ? input.p1 : r.controller === 'p2' ? input.p2 : aiInput(this, r, dt);
+      const inp = r.controller === 'ai' ? aiInput(this, r, dt) : input[r.controller];
       this.updateRat(r, dt, inp || {});
     }
     this.updateAppliances(dt);
+    this.updateProps(dt);
     this.updateHuman(dt);
     this.updateCat(dt);
     this.updateVacuum(dt);
@@ -320,6 +340,8 @@ export class Game {
     this.light += Math.sign(lightTarget - this.light) * Math.min(Math.abs(lightTarget - this.light), dt * 2.5);
     for (const t of this.texts) { t.t -= dt; t.y -= dt * 22; }
     this.texts = this.texts.filter((t) => t.t > 0);
+    for (const s of this.shots) s.t += dt;
+    this.shots = this.shots.filter((s) => s.t < 0.6);
     if (this.human.sayT > 0) this.human.sayT -= dt;
 
     if (this.time >= this.duration) this.end(this.score >= this.target, this.score >= this.target ? 'Time is up — the nest is stocked!' : 'Time is up — not enough food...');
@@ -330,7 +352,10 @@ export class Game {
   end(won, reason) {
     if (this.over) return;
     const t = this.target;
-    const stars = won ? (this.score >= t * 1.8 ? 3 : this.score >= t * 1.4 ? 2 : 1) : 0;
+    // 2★/3★ stay reachable on late nights: capped by what the kitchen actually holds
+    const three = Math.min(t * 1.8, Math.max(t * 1.2, (this.supply || 0) * 0.75));
+    const two = Math.min(t * 1.4, (t + three) / 2);
+    const stars = won ? (this.score >= three ? 3 : this.score >= two ? 2 : 1) : 0;
     this.over = { won, reason, score: this.score, target: t, stars, stolen: this.stolen, caught: this.caught };
     this.sfx(won ? 'win' : 'lose');
     this.onEvent({ type: 'over', result: this.over });
@@ -365,6 +390,42 @@ export class Game {
     if (!this.awake && this.human.present && this.human.state !== 'leaving') this.humanLeave();
   }
 
+  /** The nearest standing prop this rat can reach from the floor in front of its counter. */
+  propNear(r) {
+    let best = null, bd = Infinity;
+    for (const p of this.props) {
+      if (p.state !== 'up') continue;
+      const a = this.appliances.find((q) => q.id === p.on);
+      if (!a || distToRect(r, a.rect) > INTERACT_RANGE + 4) continue;
+      const d = Math.abs(r.x - p.x * TILE);
+      if (d < TILE * 2.4 && d < bd) { bd = d; best = p; }
+    }
+    return best;
+  }
+
+  knock(p) {
+    p.state = 'fall';
+    p.t = 0;
+    this.sfx('scratch');
+  }
+
+  updateProps(dt) {
+    for (const p of this.props) {
+      if (p.state !== 'fall') continue;
+      p.t += dt;
+      if (p.t >= 0.5) {
+        p.state = 'down';
+        const x = p.land.x * TILE, y = p.land.y * TILE;
+        this.sfx('crash');
+        this.float(x, y - 14, 'CRASH!', '#ffb84d');
+        this.noise(x, y, p.noise);
+      }
+    }
+    // the tap in the sink: a drip now and then, so the kitchen sounds alive
+    this.dripT -= dt;
+    if (this.dripT <= 0) { this.dripT = 3.5 + Math.random() * 4; this.sfx('drip'); }
+  }
+
   noise(x, y, amount) {
     const h = this.human;
     if (!h.present) {
@@ -374,7 +435,9 @@ export class Game {
         this.extraWake = 10 + this.level.n;
         this.toast('😠 "Who’s there?!" — the noise woke the human up!', 3);
       }
-    } else if (h.state !== 'chase' && h.state !== 'leaving' && Math.hypot(h.x - x, h.y - y) < TILE * 11 && amount > 2) {
+    } else if (h.state === 'search' && amount > 2) {
+      this.searchInsert(x, y);
+    } else if (h.state !== 'chase' && h.state !== 'aim' && h.state !== 'leaving' && Math.hypot(h.x - x, h.y - y) < TILE * 11 && amount > 2) {
       this.humanInvestigate(x, y);
     }
   }
@@ -429,6 +492,8 @@ export class Game {
     r.invuln = Math.max(0, r.invuln - dt);
     r.working = null;
     r.moving = false;
+    if (r.state !== 'active') r.gnaw = null;
+    if (!r.climb) r.elev += ((r.lvl ? SURFACES[r.lvl].h : 0) - r.elev) * Math.min(1, dt * 12);
 
     if (r.state === 'dead') {
       r.respawn -= dt;
@@ -496,6 +561,8 @@ export class Game {
       return;
     }
 
+    if (r.climb) { this.updateClimb(r, dt); return; }
+
     // movement
     let mx = inp.mx || 0, my = inp.my || 0;
     const len = Math.hypot(mx, my);
@@ -508,13 +575,24 @@ export class Game {
       const boost = r.sprinting ? 1.45 : 1;
       const sp = boost * RAT_SPEED * (r.carrying ? (heavy ? (r.helper != null ? 0.85 : 0.42) : 0.88) : 1);
       r.dir = turnTowards(r.dir, Math.atan2(my, mx), dt * 14);
-      this.moveEntity(r, mx * sp * dt, my * sp * dt, RAT_RADIUS, 'rat');
+      if (r.lvl) this.moveTop(r, mx * sp * dt, my * sp * dt);
+      else this.moveEntity(r, mx * sp * dt, my * sp * dt, RAT_RADIUS, 'rat');
       r.anim += dt * sp * 0.08;
       r.moving = true;
     }
 
     if (r.sprinting && r.moving) r.stamina = Math.max(0, r.stamina - dt * 0.4);
     else { r.sprinting = false; r.stamina = Math.min(1, r.stamina + dt * (r.moving ? 0.12 : 0.25)); }
+
+    // C: climb up (table leg, towel, cord, open drawers) or jump back down
+    if (inp.climbP) {
+      if (r.lvl) this.dropDown(r);
+      else {
+        const t = this.climbTarget(r);
+        if (t) this.startClimb(r, t);
+        else this.float(r.x, r.y - 20, 'Nothing to climb here', '#cde');
+      }
+    }
 
     // interact (tap)
     let handled = false;
@@ -544,12 +622,18 @@ export class Game {
           this.sfx('help');
           handled = true;
         }
-      } else if (!this.holeNear(r, 28)) {
+      } else if (!r.lvl && !this.holeNear(r, 28)) {
         this.unlink(r);
-        this.drops.push({ key: r.carrying, x: r.x, y: r.y });
+        this.drops.push({ id: this.nextId++, key: r.carrying, x: r.x, y: r.y, h: 0.45 });
         r.carrying = null;
         handled = true;
       }
+    }
+
+    // knock something off a counter
+    if (inp.actP && !handled && !r.carrying) {
+      const p = this.propNear(r);
+      if (p) { this.knock(p); handled = true; }
     }
 
     // steal: one tap of E starts grabbing; it finishes by itself while you stay close
@@ -569,8 +653,8 @@ export class Game {
       }
     }
 
-    // dig / tunnels
-    if (inp.dig) {
+    // dig / tunnels (not from up on the counter)
+    if (inp.dig && !r.lvl) {
       if (!r.digging && inp.digP) {
         const hole = this.holeNear(r, 24);
         if (hole && !r.carrying) {
@@ -595,6 +679,191 @@ export class Game {
         }
       }
     } else r.digging = null;
+
+    // gnaw (hold G): chew into wood or plastic for a hideout, or through the baseboard for a new tunnel
+    if (inp.gnaw && !r.lvl) {
+      if (!r.gnaw && inp.gnawP && !r.digging) {
+        const t = this.findGnawTarget(r);
+        if (!t) this.float(r.x, r.y - 20, 'Nothing to gnaw here', '#f88');
+        else if (t.type === 'obj' && this.gnawsLeft <= 0) this.float(r.x, r.y - 20, 'Teeth too sore!', '#f88');
+        else if (t.type === 'wall' && this.digsLeft <= 0) this.float(r.x, r.y - 20, 'No digs left!', '#f88');
+        else { r.gnaw = { ...t, progress: 0 }; this.sfx('gnaw'); }
+      } else if (r.gnaw) {
+        if (r.moving) r.gnaw = null;
+        else {
+          r.gnaw.progress += dt / r.gnaw.time;
+          this.noise(r.x, r.y, dt * 4.5);
+          if (Math.random() < dt * 9) this.sfx('gnaw');
+          if (r.gnaw.progress >= 1) this.finishGnaw(r);
+        }
+      }
+    } else r.gnaw = null;
+  }
+
+  /** Something wooden or plastic in reach, or a baseboard (costs a dig). */
+  findGnawTarget(r) {
+    if (r.lvl || r.state !== 'active') return null;
+    for (const a of this.appliances) {
+      const G = GNAW[a.kind];
+      if (!G || a.gnawed) continue;
+      if (distToRect(r, a.rect) <= RAT_RADIUS + 7) return { type: 'obj', app: a, mat: G.mat, label: G.label, time: G.time };
+    }
+    const w = this.findDigTarget(r);
+    if (w && w.type === 'wall') return { ...w, mat: 'wood', label: 'the baseboard', time: 3.0 };
+    return null;
+  }
+
+  finishGnaw(r) {
+    const g = r.gnaw;
+    r.gnaw = null;
+    if (g.type === 'wall') {
+      this.digsLeft--;
+      const hole = this.makeWallHole(g.tx, g.ty, g.fx, g.fy, 'wall');
+      this.holes.push(hole);
+      this.float(hole.mx, hole.my - 20, 'Chewed a new tunnel!', '#c9a26b');
+      this.sfx('dug');
+      return;
+    }
+    const a = g.app, R = a.rect;
+    a.gnawed = true;
+    this.gnawsLeft--;
+    // the hole opens on the side of the object facing the rat
+    const dx = (r.x - (R.x + R.w / 2)) / R.w, dy = (r.y - (R.y + R.h / 2)) / R.h;
+    const nx = Math.abs(dx) > Math.abs(dy) ? Math.sign(dx) : 0, ny = nx ? 0 : Math.sign(dy) || 1;
+    const px = nx ? (nx > 0 ? R.x + R.w : R.x) : Math.max(R.x + 14, Math.min(R.x + R.w - 14, r.x));
+    const py = ny ? (ny > 0 ? R.y + R.h : R.y) : Math.max(R.y + 14, Math.min(R.y + R.h - 14, r.y));
+    const hole = {
+      id: `h${this.nextId++}`, type: 'gnaw', mat: g.mat, app: a.id, nx, ny, px, py,
+      tx: toTile(px - nx * 4), ty: toTile(py - ny * 4), fx: toTile(px + nx * 12), fy: toTile(py + ny * 12),
+      mx: px + nx * 10, my: py + ny * 10, open: true,
+    };
+    this.holes.push(hole);
+    this.float(hole.mx, hole.my - 20, `A hideout in ${g.label}!`, '#c9a26b');
+    this.sfx('dug');
+  }
+
+  // ---------- climbing ----------
+  /** Where this rat can climb to from where it stands, or null. */
+  climbTarget(r) {
+    if (!ENABLE_CLIMB || r.lvl || r.climb || r.state !== 'active') return null;
+    if (r.carrying && FOOD[r.carrying].heavy) return null;
+    const T = SURFACES.table;
+    const b = { x0: T.x0 * TILE, y0: T.y0 * TILE, x1: T.x1 * TILE, y1: T.y1 * TILE };
+    const m = 16;
+    const under = tileAt(this.grid, toTile(r.x), toTile(r.y)) === UNDER; // chair or table
+    if (under || (r.x > b.x0 - m && r.x < b.x1 + m && r.y > b.y0 - m && r.y < b.y1 + m)) {
+      const pad = RAT_RADIUS * 0.7;
+      const to = { x: Math.max(b.x0 + pad, Math.min(b.x1 - pad, r.x)), y: Math.max(b.y0 + pad, Math.min(b.y1 - pad, r.y)) };
+      // up the nearest edge, then step onto the top
+      const dl = r.x - b.x0, dr = b.x1 - r.x, dt = r.y - b.y0, db = b.y1 - r.y, mn = Math.min(dl, dr, dt, db);
+      const out = 8;
+      const edge = mn === dl ? { x: b.x0 - out, y: to.y } : mn === dr ? { x: b.x1 + out, y: to.y } : mn === dt ? { x: to.x, y: b.y0 - out } : { x: to.x, y: b.y1 + out };
+      return { surface: 'table', label: 'the table', dur: 1.25, path: [{ x: r.x, y: r.y, e: 0 }, { x: edge.x, y: edge.y, e: 0 }, { x: edge.x, y: edge.y, e: T.h }, { x: to.x, y: to.y, e: T.h }] };
+    }
+    for (const sp of CLIMB_SPOTS) {
+      if (Math.hypot(r.x - sp.x * TILE, r.y - sp.y * TILE) > 28) continue;
+      const h = SURFACES[sp.surface].h;
+      return {
+        surface: sp.surface, label: sp.label, spot: sp, dur: sp.dur,
+        path: [{ x: r.x, y: r.y, e: 0 }, { x: sp.x * TILE, y: sp.y * TILE, e: 0 }, ...sp.via.map(([x, y, e]) => ({ x: x * TILE, y: y * TILE, e })), { x: sp.top.x * TILE, y: sp.top.y * TILE, e: h }],
+      };
+    }
+    return null;
+  }
+
+  startClimb(r, t) {
+    this.unlink(r);
+    r.digging = null;
+    r.autoSteal = null;
+    r.climb = { t: 0, dur: t.dur, up: true, surface: t.surface, path: t.path };
+    this.sfx('scratch');
+    this.noise(r.x, r.y, t.spot ? 3 : 1.5);
+  }
+
+  /** Jump off the counter or table: lands just outside the nearest edge. */
+  dropDown(r) {
+    if (!r.lvl || r.climb) return;
+    const S = SURFACES[r.lvl];
+    const b = { x0: S.x0 * TILE, y0: S.y0 * TILE, x1: S.x1 * TILE, y1: S.y1 * TILE };
+    const land = this.landingSpot(r, b);
+    r.climb = { t: 0, dur: 0.6, up: false, surface: r.lvl, path: [{ x: r.x, y: r.y, e: S.h }, { x: land.ex, y: land.ey, e: S.h }, { x: land.x, y: land.y, e: 0 }] };
+    this.sfx('scratch');
+  }
+
+  /** The floor point outside the nearest edge of a surface (and the edge point on the way). */
+  landingSpot(r, b) {
+    const clampX = Math.max(b.x0 + 8, Math.min(b.x1 - 8, r.x));
+    const clampY = Math.max(b.y0 + 8, Math.min(b.y1 - 8, r.y));
+    const counter = r.lvl === 'counter' || (r.climb && r.climb.surface === 'counter');
+    let ex, ey, gx, gy;
+    if (counter) { ex = clampX; ey = b.y1 + 4; gx = clampX; gy = b.y1 + 22; } // the open side is the front
+    else {
+      const dl = r.x - b.x0, dr = b.x1 - r.x, dt = r.y - b.y0, db = b.y1 - r.y, mn = Math.min(dl, dr, dt, db);
+      if (mn === dl) { ex = b.x0 - 4; ey = clampY; gx = b.x0 - 22; gy = clampY; }
+      else if (mn === dr) { ex = b.x1 + 4; ey = clampY; gx = b.x1 + 22; gy = clampY; }
+      else if (mn === dt) { ex = clampX; ey = b.y0 - 4; gx = clampX; gy = b.y0 - 22; }
+      else { ex = clampX; ey = b.y1 + 4; gx = clampX; gy = b.y1 + 22; }
+    }
+    if (!this.ratWalk(gx, gy)) { const t = this.nearestWalk(toTile(gx), toTile(gy)); gx = center(t.x); gy = center(t.y); }
+    return { x: gx, y: gy, ex, ey };
+  }
+
+  moveTop(r, dx, dy) {
+    const S = SURFACES[r.lvl];
+    const pad = RAT_RADIUS * 0.7;
+    r.x = Math.max(S.x0 * TILE + pad, Math.min(S.x1 * TILE - pad, r.x + dx));
+    r.y = Math.max(S.y0 * TILE + pad, Math.min(S.y1 * TILE - pad, r.y + dy));
+  }
+
+  updateClimb(r, dt) {
+    const c = r.climb;
+    c.t += dt;
+    const u = Math.min(1, c.t / c.dur);
+    const n = c.path.length - 1;
+    const sg = Math.min(n - 1e-6, u * n), i = Math.floor(sg);
+    let f = sg - i;
+    f = c.up ? f * f * (3 - 2 * f) : (i === n - 1 ? f * f : f); // dropping: a slow lean over the edge, then a fast fall
+    const a = c.path[i], b = c.path[i + 1];
+    const nx = a.x + (b.x - a.x) * f, ny = a.y + (b.y - a.y) * f;
+    if (Math.hypot(b.x - a.x, b.y - a.y) > 1) r.dir = Math.atan2(b.y - a.y, b.x - a.x);
+    r.x = nx; r.y = ny;
+    r.elev = a.e + (b.e - a.e) * f;
+    r.moving = true;
+    r.anim += dt * 9;
+    if (u < 1) return;
+    const end = c.path[n];
+    r.x = end.x; r.y = end.y;
+    r.climb = null;
+    if (c.up) {
+      r.lvl = c.surface;
+      r.elev = SURFACES[c.surface].h;
+      this.float(r.x, r.y - 20, `Up on the ${SURFACES[c.surface].label}!`, '#cde');
+      this.sfx('thud');
+    } else {
+      r.lvl = null;
+      r.elev = 0;
+      this.sfx('thud');
+      this.noise(r.x, r.y, r.carrying ? 5 : 3);
+    }
+  }
+
+  /** Roger swats a rat off the counter or table: it lands dizzy on the floor, dropping whatever it carried. */
+  swat(r, byBroom) {
+    const sName = r.lvl || (r.climb && r.climb.surface);
+    if (!sName) return;
+    const S = SURFACES[sName];
+    const b = { x0: S.x0 * TILE, y0: S.y0 * TILE, x1: S.x1 * TILE, y1: S.y1 * TILE };
+    this.unlink(r);
+    const land = this.landingSpot(r, b);
+    if (r.carrying) { this.drops.push({ id: this.nextId++, key: r.carrying, x: land.x, y: land.y, h: S.h }); r.carrying = null; }
+    r.climb = null;
+    r.lvl = null; // r.elev eases down: a quick tumble
+    r.x = land.x; r.y = land.y;
+    r.digging = null; r.autoSteal = null;
+    r.state = 'stuck'; r.stuck = 1.7; r.dizzy = true;
+    this.float(r.x, r.y - 20, byBroom ? 'SWEEP!' : 'SWAT!', '#f77');
+    this.sfx('swat');
+    this.say(pick(ROGER.swat));
   }
 
   findDigTarget(r) {
@@ -629,26 +898,27 @@ export class Game {
 
   killRat(r, cause) {
     if (r.invuln > 0 || r.state === 'dead' || r.state === 'hidden' || r.state === 'tunnel') return;
-    if (r.carrying) this.drops.push({ key: r.carrying, x: r.x, y: r.y });
+    if (r.carrying) this.drops.push({ id: this.nextId++, key: r.carrying, x: r.x, y: r.y, h: (r.elev || 0) + 0.4 });
     r.carrying = null;
-    r.digging = null;
+    r.digging = null; r.gnaw = null;
+    r.lvl = null; r.climb = null; r.elev = 0;
     this.unlink(r);
     r.state = 'dead';
     r.respawn = 3.5;
     this.lives--;
     this.caught++;
-    const msg = { stomp: 'got stomped by the human', snap: 'got snapped by a trap', cat: 'got caught by the cat' }[cause];
+    const msg = { stomp: 'got stomped by the human', shot: 'got hit by a pellet', snap: 'got snapped by a trap', cat: 'got caught by the cat' }[cause];
     this.toast(`💥 ${r.name} ${msg}! ${Math.max(0, this.lives)} ${this.lives === 1 ? 'life' : 'lives'} left`, 3);
     this.float(r.x, r.y - 16, '💥', '#fff');
     this.sfx(cause === 'snap' ? 'snap' : 'caught');
     if (this.lives <= 0) this.end(false, 'All the rats were caught!');
-    else if (r.controller === 'p1' && this.mode === 'squad') this.switchRat();
   }
 
   checkDeliveries() {
     for (const r of this.rats) {
-      if (r.state !== 'active' || !r.carrying || r.helping != null) continue;
-      const hole = this.holeNear(r, 22);
+      if (r.state !== 'active' || !r.carrying || r.helping != null || r.lvl || r.climb) continue;
+      // gnawed hideouts are only for hiding: food has to reach the nest or a dug tunnel
+      const hole = this.openHoles().find((o) => o.type !== 'gnaw' && Math.hypot(o.mx - r.x, o.my - r.y) < 22);
       if (!hole) continue;
       const f = FOOD[r.carrying];
       const daring = this.light > 0.5;
@@ -685,6 +955,7 @@ export class Game {
         continue;
       }
       a.progress += (dt * (1 + 0.7 * (n - 1))) / (a.time * STEAL_SPEED);
+      if (Math.random() < dt * 7) this.sfx('bite'); // little nibbling crunches while the rat works at the food
       if (a.progress >= 1) {
         a.progress = 0;
         const taker = a.workers.find((w) => !w.carrying);
@@ -706,8 +977,13 @@ export class Game {
     Object.assign(h, {
       present: true, state: 'patrol', x: (DOOR_TILE.x + 1) * TILE, y: center(ROWS - 2), dir: -Math.PI / 2,
       path: [], wait: 0.8, chaseId: null, lostT: 0, plugHole: null, alert: 0, alertPos: null, searchPos: null,
+      aim: null, gunCd: 0.5, search: null, cur: null, look: null, treeT: 0, treeSaid: false, resume: null,
     });
-    this.say('*yawn* ...Something smells like rats.');
+    this.say(pick(ROGER.wake));
+    if (this.hasGun && !this.gunWarned) {
+      this.gunWarned = true;
+      this.toast('🔫 The human grabbed a pellet gun! A red ring shows where they aim — sidestep before it locks', 4.5);
+    }
     this.toast('💡 Lights on! The human is awake — stay out of sight (stealing now = 1.5× points)', 3);
     this.sfx('lights');
   }
@@ -715,10 +991,12 @@ export class Game {
   humanLeave() {
     const h = this.human;
     h.state = 'leaving';
+    h.search = null; h.cur = null; h.look = null;
     h.searchPos = null;
+    h.aim = null;
     h.alert = 0;
     h.path = findPath(toTile(h.x), toTile(h.y), DOOR_TILE.x, ROWS - 2, this.floorWalk) || [];
-    this.say('Back to bed...');
+    this.say(pick(ROGER.bed));
     this.toast('🌙 The human is going back to bed...', 2.5);
   }
 
@@ -731,20 +1009,152 @@ export class Game {
     h.searchPos = { x, y }; // shown as a search circle on the floor
     h.path = findPath(toTile(h.x), toTile(h.y), goal.x, goal.y, this.floorWalk) || [];
     h.wait = 0;
-    if (h.sayT <= 0) this.say(pick(['What was that?', 'Huh? A noise...', 'Hello...?']));
+    if (h.sayT <= 0) this.say(pick(ROGER.noise));
+  }
+
+  // ---------- searching the kitchen ----------
+  /**
+   * Roger checks the kitchen spot by spot: nearest first, then on around the room.
+   * 'full' = he lost a rat and sweeps the whole kitchen (tunnels first); 'brief' = a quick look around a noise.
+   */
+  startSearch(x, y, mode) {
+    const h = this.human;
+    const full = mode === 'full';
+    const want = full ? Math.min(SEARCH_SPOTS.length, 8 + this.level.n) : 3;
+    const pool = SEARCH_SPOTS.filter((sp) => full || Math.hypot(sp.x * TILE - x, sp.y * TILE - y) < TILE * 9);
+    const queue = [];
+    if (full) {
+      for (const o of this.openHoles()) {
+        if (o.type === 'nest' || Math.hypot(o.mx - x, o.my - y) > TILE * 12) continue;
+        const g = this.nearestFloor(toTile(o.mx), toTile(o.my));
+        if (g) queue.push({ x: g.x, y: g.y, k: 'hole', hx: o.mx, hy: o.my });
+      }
+    }
+    let cx = x, cy = y;
+    while (queue.length < want && pool.length) {
+      let bi = 0, bd = Infinity;
+      pool.forEach((sp, i) => { const d = Math.hypot(sp.x * TILE - cx, sp.y * TILE - cy); if (d < bd) { bd = d; bi = i; } });
+      const sp = pool.splice(bi, 1)[0];
+      queue.push(sp);
+      cx = sp.x * TILE; cy = sp.y * TILE;
+    }
+    h.cur = null; h.look = null; h.path = []; h.target = null; h.aim = null; h.wait = 0;
+    if (!queue.length) { h.search = null; h.state = 'patrol'; h.wait = 1.2; return; }
+    h.search = { queue, full };
+    h.state = 'search';
+    if (full) {
+      this.toast('🔦 Roger is searching the whole kitchen — keep moving, or hide in a tunnel!', 3.5);
+      this.say(pick(ROGER.search));
+    }
+  }
+
+  /** A new noise mid-search: check it next, then carry on. */
+  searchInsert(x, y) {
+    const h = this.human;
+    const g = this.nearestFloor(toTile(x), toTile(y));
+    if (!g || !h.search) return;
+    h.search.queue.unshift({ x: g.x, y: g.y, k: 'noise', hx: x, hy: y });
+    h.cur = null; h.look = null; h.path = [];
+    if (h.sayT <= 0) this.say(pick(ROGER.noise));
+  }
+
+  /** Stop and look around: turn left, then right. At the table he crouches to peek underneath. */
+  beginLook(h, sp) {
+    const T = SURFACES.table;
+    const face = { counter: -Math.PI / 2, stove: -Math.PI / 2, sink: -Math.PI / 2, micro: -Math.PI / 2, fridge: -Math.PI / 2, pantry: 0, veg: Math.PI / 2, trash: 0, fruit: -Math.PI / 2, nest: Math.PI, wall: Math.PI, door: -Math.PI / 2 }[sp.k];
+    let base = h.dir;
+    if (sp.k === 'under' || sp.k === 'top') base = Math.atan2(((T.y0 + T.y1) / 2) * TILE - h.y, ((T.x0 + T.x1) / 2) * TILE - h.x);
+    else if (sp.hx != null) base = Math.atan2(sp.hy - h.y, sp.hx - h.x);
+    else if (face !== undefined) base = face;
+    const under = sp.k === 'under';
+    h.look = { t: 0, dur: under ? 2.1 : sp.hx != null ? 1.5 : 1.3, base, sweep: under ? 0.45 : 1.0, kind: sp.k, checked: false };
+    const i = SEARCH_SPOTS.indexOf(sp);
+    if (i >= 0) h.visits[i] = this.time;
+    if (under && h.sayT <= 0) this.say(pick(ROGER.under));
+  }
+
+  updateLook(h, dt) {
+    const L = h.look;
+    L.t += dt;
+    const k = L.t / L.dur;
+    h.dir = L.base + Math.sin(k * Math.PI * 2) * L.sweep;
+    if (L.kind === 'under' && !L.checked && k > 0.4) {
+      L.checked = true;
+      const r = this.peekUnder(h);
+      if (r) { this.foundRat(h, r); return; }
+    }
+    if (L.t >= L.dur) h.look = null;
+  }
+
+  /** A rat crouched under the table or chairs close to where Roger is bending down. */
+  peekUnder(h) {
+    return this.rats.find((r) => (r.state === 'active' || r.state === 'stuck') && this.ratHidden(r) && dist(r, h) < TILE * 3.8) || null;
+  }
+
+  foundRat(h, r) {
+    this.say(pick(ROGER.found));
+    this.toast(`😱 Roger found ${r.name} under the table! Run!`, 2.5);
+    this.sfx('spotted');
+    Object.assign(h, { state: 'chase', chaseId: r.id, lastSeen: { x: r.x, y: r.y }, lostT: 0, alert: 1, searchPos: null, search: null, cur: null, look: null, revealT: 1.6 });
+  }
+
+  sightedHole(h, range) {
+    return this.holes.find((o) => o.open && o.type !== 'nest' && this.canSee(h, o.mx, o.my, range, 0.72));
+  }
+
+  startPlug(h, hole) {
+    const goal = this.nearestFloor(o2t(hole.mx), o2t(hole.my));
+    h.state = 'plug';
+    h.plugHole = hole.id;
+    h.plugT = 0;
+    h.path = goal ? findPath(toTile(h.x), toTile(h.y), goal.x, goal.y, this.floorWalk) || [] : [];
+    this.say(pick(ROGER.plug));
+  }
+
+  /** Patrol the whole kitchen, not the same few spots: favours places he has not been for a while. */
+  nextPatrolSpot(h) {
+    let best = null, bs = -Infinity, bi = -1;
+    SEARCH_SPOTS.forEach((sp, i) => {
+      if (i === h.lastPoi) return;
+      const age = Math.min(this.time - (h.visits[i] ?? -60), 90);
+      const d = Math.hypot(sp.x * TILE - h.x, sp.y * TILE - h.y) / TILE;
+      const score = age - d * 1.2 + Math.random() * 14;
+      if (score > bs) { bs = score; best = sp; bi = i; }
+    });
+    h.lastPoi = bi;
+    h.visits[bi] = this.time;
+    return best;
   }
 
   say(text) {
     this.human.say = text;
     this.human.sayT = 2.5;
+    let d = Infinity;
+    for (const r of this.rats || []) if (r.state !== 'dead') d = Math.min(d, dist(r, this.human));
+    this.onEvent({ type: 'say', text, d: Number.isFinite(d) ? d : 0 });
   }
 
   nearestFloor(tx, ty) {
-    for (let r = 0; r < 6; r++)
+    for (let r = 0; r < 6; r++) {
+      let best = null, bd = Infinity;
       for (let dy = -r; dy <= r; dy++)
         for (let dx = -r; dx <= r; dx++)
-          if (this.floorWalk(tx + dx, ty + dy)) return { x: tx + dx, y: ty + dy };
+          if (this.floorWalk(tx + dx, ty + dy) && dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = { x: tx + dx, y: ty + dy }; }
+      if (best) return best;
+    }
     return null;
+  }
+
+  /** Nearest tile a rat can stand on (floor, or under the table). */
+  nearestWalk(tx, ty) {
+    for (let r = 0; r < 6; r++) {
+      let best = null, bd = Infinity;
+      for (let dy = -r; dy <= r; dy++)
+        for (let dx = -r; dx <= r; dx++)
+          if (this.ratWalk(center(tx + dx), center(ty + dy)) && dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = { x: tx + dx, y: ty + dy }; }
+      if (best) return best;
+    }
+    return { x: tx, y: ty };
   }
 
   canSee(viewer, x, y, range, coneHalf) {
@@ -754,13 +1164,32 @@ export class Game {
     return this.los(viewer.x, viewer.y, x, y);
   }
 
-  visibleRat(viewer, range, coneHalf) {
+  /** Crouched under the table or a chair (not up on top of it): out of sight. */
+  ratHidden(r) {
+    return !r.lvl && !r.climb && tileAt(this.grid, toTile(r.x), toTile(r.y)) === UNDER;
+  }
+
+  /** A rat up on the counter stands on solid tiles, so aim at the front edge of the worktop instead. */
+  losRat(v, r) {
+    const onCounter = r.lvl === 'counter' || (r.climb && r.climb.surface === 'counter');
+    return this.los(v.x, v.y, r.x, onCounter ? SURFACES.counter.y1 * TILE + 5 : r.y);
+  }
+
+  canSeeRat(viewer, r, range, coneHalf) {
+    const d = Math.hypot(r.x - viewer.x, r.y - viewer.y);
+    if (d > range) return false;
+    if (coneHalf && d > TILE * 1.4 && Math.abs(angleDiff(Math.atan2(r.y - viewer.y, r.x - viewer.x), viewer.dir)) > coneHalf) return false;
+    return this.losRat(viewer, r);
+  }
+
+  visibleRat(viewer, range, coneHalf, floorOnly = false) {
     let best = null, bd = Infinity;
     for (const r of this.rats) {
       if ((r.state !== 'active' && r.state !== 'stuck') || r.invuln > 0) continue;
-      if (tileAt(this.grid, toTile(r.x), toTile(r.y)) === UNDER) continue; // hiding under the table
+      if (floorOnly && (r.lvl || r.climb)) continue; // the cat can't reach anything up high
+      if (this.ratHidden(r)) continue; // hiding under the table
       const d = dist(r, viewer);
-      if (d < bd && this.canSee(viewer, r.x, r.y, range, coneHalf)) { best = r; bd = d; }
+      if (d < bd && this.canSeeRat(viewer, r, range, coneHalf)) { best = r; bd = d; }
     }
     return best;
   }
@@ -769,14 +1198,17 @@ export class Game {
     const h = this.human;
     if (!h.present) return;
     h.stomp = Math.max(0, h.stomp - dt);
+    h.revealT = Math.max(0, (h.revealT || 0) - dt);
+    h.gunCd = Math.max(0, h.gunCd - dt);
     h.trapT += dt;
     const L = this.level;
     const range = L.vision * TILE;
+    const hunting = h.state === 'chase' || h.state === 'aim';
     const speed = h.state === 'chase' ? L.chaseSpeed : L.humanSpeed;
 
     if (h.state !== 'leaving') {
       const seen = this.visibleRat(h, range, 0.72);
-      if (seen && h.state === 'chase') {
+      if (seen && hunting) {
         h.chaseId = seen.id;
         h.lastSeen = { x: seen.x, y: seen.y };
         h.lostT = 0;
@@ -784,7 +1216,7 @@ export class Game {
       } else if (seen) {
         // noticing takes a moment: the alert meter fills faster when close and when the lights are on
         const d = dist(h, seen);
-        const rate = (d < TILE * 2 ? 3.5 : 0.9 + (1 - d / range) * 1.8) * (0.6 + 0.4 * this.light) * this.noticeMul();
+        const rate = (d < TILE * 2 ? 3.5 : 0.9 + (1 - d / range) * 1.8) * (0.6 + 0.4 * this.light) * this.noticeMul() * (h.state === 'search' ? 1.5 : 1);
         h.alert = Math.min(1, h.alert + dt * rate);
         h.alertId = seen.id;
         h.alertPos = { x: seen.x, y: seen.y };
@@ -792,10 +1224,10 @@ export class Game {
         if (h.state === 'patrol') h.wait = Math.max(h.wait, 0.3); // stops to stare
         if (!h.alertSaid && h.alert > 0.3) {
           h.alertSaid = true;
-          this.say(pick(['Hm? What\u2019s that…?', 'Did something move?', 'Wait…']));
+          this.say(pick(ROGER.suspicious));
         }
         if (h.alert >= 1) {
-          this.say(pick(['A RAT!!', 'Get out of my kitchen!', 'I see you!']));
+          this.say(pick(ROGER.spot));
           this.toast(`😱 The human spotted ${seen.name}! Run!`, 2);
           this.sfx('spotted');
           h.state = 'chase';
@@ -804,10 +1236,11 @@ export class Game {
           h.lostT = 0;
           h.searchPos = null;
         }
-      } else if (h.state !== 'chase') {
+      } else if (!hunting) {
         // lost sight while half-suspicious: go and look where the rat was
         if (h.alert > 0.35 && h.alertPos && h.state !== 'investigate' && h.state !== 'plug') {
-          this.humanInvestigate(h.alertPos.x, h.alertPos.y);
+          if (h.state === 'search') this.searchInsert(h.alertPos.x, h.alertPos.y);
+          else this.humanInvestigate(h.alertPos.x, h.alertPos.y);
           h.alertPos = null;
         }
         h.alert = Math.max(0, h.alert - dt * 0.3);
@@ -822,59 +1255,85 @@ export class Game {
           h.dir += Math.sin(this.time * 1.7) * dt * 1.6;
           break;
         }
-        const hole = this.holes.find((o) => o.open && o.type !== 'nest' && this.canSee(h, o.mx, o.my, range, 0.72));
-        if (hole) {
-          const goal = this.nearestFloor(o2t(hole.mx), o2t(hole.my));
-          h.state = 'plug';
-          h.plugHole = hole.id;
-          h.plugT = 0;
-          h.path = goal ? findPath(toTile(h.x), toTile(h.y), goal.x, goal.y, this.floorWalk) || [] : [];
-          this.say('A hole in my kitchen?!');
-          break;
-        }
+        const hole = this.sightedHole(h, range);
+        if (hole) { this.startPlug(h, hole); break; }
         if (this.followPath(h, speed, dt, HUMAN_RADIUS, 'human')) {
           if (h.target) {
+            if (h.target.k === 'under' && Math.random() < 0.4) {
+              const hid = this.peekUnder(h);
+              if (hid) { this.foundRat(h, hid); break; }
+            }
             h.target = null;
             h.wait = rand(1.2, 2.6);
             if (L.trapEvery && h.trapT > L.trapEvery && this.traps.filter((t) => t.armed).length < L.maxTraps) this.humanPlaceTrap();
             break;
           }
           h.searchPos = null; // done searching
-          let i;
-          do i = (Math.random() * HUMAN_POIS.length) | 0;
-          while (i === h.lastPoi);
-          h.lastPoi = i;
-          h.target = HUMAN_POIS[i];
-          h.path = findPath(toTile(h.x), toTile(h.y), h.target.x, h.target.y, this.floorWalk) || [];
+          h.target = this.nextPatrolSpot(h);
+          const g = this.nearestFloor(h.target.x, h.target.y) || h.target;
+          h.path = findPath(toTile(h.x), toTile(h.y), g.x, g.y, this.floorWalk) || [];
         }
         break;
       }
       case 'investigate': {
         if (this.followPath(h, speed * 1.1, dt, HUMAN_RADIUS, 'human')) {
-          h.state = 'patrol';
-          h.wait = 2.2;
-          h.target = null;
+          const p = h.searchPos || { x: h.x, y: h.y };
+          this.startSearch(p.x, p.y, 'brief');
         }
+        break;
+      }
+      case 'search': {
+        const sr = h.search;
+        if (!sr) { h.state = 'patrol'; h.wait = 1; break; }
+        const hole = this.sightedHole(h, range);
+        if (hole) { this.startPlug(h, hole); h.resume = 'search'; break; }
+        if (h.look) { this.updateLook(h, dt); break; }
+        if (!h.cur) {
+          const sp = sr.queue.shift();
+          if (!sp) { // checked everywhere: nothing
+            h.search = null; h.searchPos = null; h.state = 'patrol'; h.wait = 1.5; h.target = null; h.path = [];
+            if (sr.full) this.say(pick(ROGER.giveup));
+            break;
+          }
+          h.cur = sp;
+          h.searchPos = { x: sp.hx ?? center(sp.x), y: sp.hy ?? center(sp.y) };
+          const g = this.nearestFloor(sp.x, sp.y) || sp;
+          h.path = findPath(toTile(h.x), toTile(h.y), g.x, g.y, this.floorWalk) || [];
+          if (sr.full && h.sayT <= 0 && Math.random() < 0.35) {
+            this.say(pick(sp.k === 'under' ? ROGER.under : ['counter', 'fridge', 'pantry', 'veg', 'trash', 'nest', 'wall'].includes(sp.k) ? ROGER.behind : ROGER.search));
+          }
+        }
+        if (this.followPath(h, speed, dt, HUMAN_RADIUS, 'human')) { const sp = h.cur; h.cur = null; this.beginLook(h, sp); }
         break;
       }
       case 'chase': {
         const r = this.ratById(h.chaseId);
         if (!r || (r.state !== 'active' && r.state !== 'stuck')) {
-          if (r && r.state === 'hidden') this.say('It went down a hole!');
-          this.humanInvestigate(h.lastSeen.x, h.lastSeen.y);
+          const vanished = r && (r.state === 'hidden' || r.state === 'tunnel');
+          if (vanished) this.say(pick(ROGER.hole));
+          this.startSearch(h.lastSeen.x, h.lastSeen.y, vanished ? 'full' : 'brief');
           break;
         }
-        const visible = this.visibleRat(h, range * 1.2, 1.2) === r || (this.canSee(h, r.x, r.y, range * 1.2, 0) && tileAt(this.grid, toTile(r.x), toTile(r.y)) !== UNDER);
+        const visible = this.visibleRat(h, range * 1.2, 1.2) === r || (this.canSeeRat(h, r, range * 1.2, 0) && !this.ratHidden(r)) || (h.revealT > 0 && dist(h, r) < TILE * 4.5);
         if (visible) {
           h.lastSeen = { x: r.x, y: r.y };
           h.lostT = 0;
         } else h.lostT += dt;
         if (h.lostT > 2.5) {
-          this.say('Where did it go...?');
-          this.humanInvestigate(h.lastSeen.x, h.lastSeen.y);
+          this.say(pick(ROGER.lost));
+          this.startSearch(h.lastSeen.x, h.lastSeen.y, 'full');
           break;
         }
         const d = dist(h, r);
+        // from night 3 the human has a pellet gun: spotted at a distance, they stop, aim and fire
+        if (this.hasGun && visible && h.gunCd <= 0 && d > TILE * 2.6 && d < range * 1.1 && this.losRat(h, r)) {
+          h.state = 'aim';
+          h.aim = { rid: r.id, t: 0, time: Math.max(0.55, 1.25 - L.n * 0.06), px: r.x, py: r.y, lock: false };
+          h.path = [];
+          this.say(pick(ROGER.aim));
+          this.sfx('aim');
+          break;
+        }
         if (visible && d < TILE * 2.5) {
           const a = Math.atan2(r.y - h.y, r.x - h.x);
           h.dir = turnTowards(h.dir, a, dt * 10);
@@ -889,7 +1348,16 @@ export class Game {
           }
           this.followPath(h, speed, dt, HUMAN_RADIUS, 'human');
         }
-        if (d < 26 && h.stomp <= 0 && visible) {
+        if (!r.lvl && !r.climb) { h.treeT = 0; h.treeSaid = false; }
+        if (r.lvl || r.climb) {
+          // a rat on the counter or table can't be stomped, but Roger reaches with the broom — or just waits it out
+          h.treeT += dt;
+          if (h.treeT > 2.8 && !h.treeSaid) { h.treeSaid = true; this.say(pick(ROGER.tree)); }
+          if (visible && h.stomp <= 0 && (d < 50 || h.treeT > 4.2)) {
+            this.swat(r, d >= 50);
+            h.stomp = 2.7; h.treeT = 0; h.treeSaid = false;
+          }
+        } else if (d < 26 && h.stomp <= 0 && visible) {
           h.stomp = 1.2;
           this.float(r.x, r.y - 10, 'STOMP!', '#f55');
           this.killRat(r, 'stomp');
@@ -900,9 +1368,53 @@ export class Game {
         }
         break;
       }
+      case 'aim': {
+        const a = h.aim;
+        const r = a && this.ratById(a.rid);
+        const clear = r && (r.state === 'active' || r.state === 'stuck') && !this.ratHidden(r)
+          && dist(h, r) < range * 1.3 && this.losRat(h, r);
+        if (!clear) { // ducked behind something, into a hole or under the table: back to hunting
+          h.state = 'chase';
+          h.aim = null;
+          h.gunCd = 0.8;
+          break;
+        }
+        a.t += dt;
+        h.dir = turnTowards(h.dir, Math.atan2(r.y - h.y, r.x - h.x), dt * 8);
+        h.lastSeen = { x: r.x, y: r.y };
+        h.lostT = 0;
+        // the aim follows the rat until the last third, then locks: a sidestep at the last moment dodges it
+        if (a.t < a.time * 0.67) { a.px = r.x; a.py = r.y; }
+        else if (!a.lock) { a.lock = true; this.sfx('aimlock'); }
+        if (a.t >= a.time) {
+          const hit = r.invuln <= 0 && Math.hypot(r.x - a.px, r.y - a.py) < 22;
+          this.shots.push({
+            id: this.nextId++, x0: h.x + Math.cos(h.dir) * 16, y0: h.y + Math.sin(h.dir) * 16,
+            x1: hit ? r.x : a.px, y1: hit ? r.y : a.py, t: 0, hit,
+          });
+          this.sfx('shot');
+          this.noise(h.x, h.y, 4);
+          h.aim = null;
+          h.gunCd = 1.6;
+          if (hit) {
+            this.float(r.x, r.y - 10, 'BANG!', '#f55');
+            this.say(pick(ROGER.hit));
+            this.killRat(r, 'shot');
+            h.state = 'patrol';
+            h.wait = 1.5;
+            h.target = null;
+            h.path = [];
+          } else {
+            this.float(a.px, a.py - 10, 'MISSED!', '#fc6');
+            this.say(pick(ROGER.miss));
+            h.state = 'chase';
+          }
+        }
+        break;
+      }
       case 'plug': {
         const hole = this.holes.find((o) => o.id === h.plugHole);
-        if (!hole || !hole.open) { h.state = 'patrol'; break; }
+        if (!hole || !hole.open) { h.state = h.resume === 'search' && h.search ? 'search' : 'patrol'; h.resume = null; break; }
         if (this.followPath(h, speed, dt, HUMAN_RADIUS, 'human')) {
           h.dir = Math.atan2(hole.my - h.y, hole.mx - h.x);
           h.plugT += dt;
@@ -914,7 +1426,8 @@ export class Game {
             });
             this.toast('🪵 The human plugged one of your tunnels!', 2.5);
             if (this.traps.filter((t) => t.armed).length < L.maxTraps) this.addTrap(Math.random() < 0.5 ? 'snap' : 'glue', hole.mx + rand(-16, 16), hole.my + rand(-16, 16));
-            h.state = 'patrol';
+            h.state = h.resume === 'search' && h.search ? 'search' : 'patrol';
+            h.resume = null;
             h.wait = 1;
           }
         }
@@ -946,7 +1459,7 @@ export class Game {
       const type = Math.random() < L.glue / (L.snap + L.glue || 1) ? 'glue' : 'snap';
       this.addTrap(type, x, y);
       h.trapT = 0;
-      this.say(type === 'glue' ? 'A little glue trap here...' : 'Try this cheese, rats!');
+      this.say(pick(ROGER.trap));
       this.toast('🪤 The human set a new trap!', 2);
       return;
     }
@@ -967,7 +1480,7 @@ export class Game {
       if (c.napT <= 0) c.state = 'wander';
       return;
     }
-    const seen = this.visibleRat(c, TILE * 5.5, 0);
+    const seen = this.visibleRat(c, TILE * 5.5, 0, true);
     if (c.state !== 'chase') {
       if (seen) {
         // cats notice quickly, but there is still a split second to react
@@ -987,7 +1500,7 @@ export class Game {
     if (c.state === 'chase') {
       const r = this.ratById(c.chaseId);
       c.chaseT += dt;
-      const lost = !r || (r.state !== 'active' && r.state !== 'stuck') || tileAt(this.grid, toTile(r.x), toTile(r.y)) === UNDER;
+      const lost = !r || (r.state !== 'active' && r.state !== 'stuck') || this.ratHidden(r) || !!r.lvl || !!r.climb;
       if (lost || c.chaseT > 5.5) {
         c.alert = 0;
         c.state = 'nap';
@@ -1046,7 +1559,7 @@ export class Game {
       if (Math.hypot(r.x - v.x, r.y - v.y) > 22) continue;
       v.bumpT = 1.5;
       if (r.carrying) {
-        this.drops.push({ key: r.carrying, x: r.x, y: r.y });
+        this.drops.push({ id: this.nextId++, key: r.carrying, x: r.x, y: r.y });
         r.carrying = null;
       }
       this.unlink(r);
@@ -1081,7 +1594,7 @@ export class Game {
     for (const s of this.sensors) {
       s.on = Math.max(0, s.on - dt);
       if (this.human.present || s.on > 0) continue;
-      if (this.rats.some((r) => r.state === 'active' && Math.hypot(r.x - s.x, r.y - s.y) < s.r)) {
+      if (this.rats.some((r) => r.state === 'active' && !r.lvl && !r.climb && Math.hypot(r.x - s.x, r.y - s.y) < s.r)) {
         s.on = 3.5;
         this.toast('🚨 Motion sensor! The human is getting suspicious...', 2);
         this.sfx('alarm');
@@ -1094,7 +1607,7 @@ export class Game {
     for (const t of this.traps) {
       if (!t.armed) { t.t -= dt; continue; }
       for (const r of this.rats) {
-        if (r.state !== 'active' || r.invuln > 0) continue;
+        if (r.state !== 'active' || r.invuln > 0 || r.lvl || r.climb) continue;
         if (Math.hypot(r.x - t.x, r.y - t.y) > 13) continue;
         t.armed = false;
         if (t.type === 'snap') {
@@ -1117,6 +1630,20 @@ export class Game {
     this.traps = this.traps.filter((t) => t.armed || t.t > 0);
   }
 
+  /** The tunnel network for the underground map: every hole, plus which exit the player's rat is using. */
+  tunnelInfo() {
+    const p = this.rats.find((r) => r.controller === this.localSlot) || this.rats[0];
+    const open = this.openHoles();
+    const sel = !p ? null : p.state === 'hidden' ? (open[((p.holeSel % open.length) + open.length) % open.length] || this.holes[0]).id
+      : p.state === 'tunnel' ? p.exitHole : null;
+    return {
+      under: !!p && (p.state === 'hidden' || p.state === 'tunnel'),
+      travelling: !!p && p.state === 'tunnel',
+      sel,
+      holes: this.holes.map((h) => ({ id: h.id, type: h.type, open: h.open, x: h.mx, y: h.my })),
+    };
+  }
+
   // ---------- HUD ----------
   hud() {
     const p = this.phaseInfo();
@@ -1130,14 +1657,20 @@ export class Game {
       score: this.score,
       target: this.target,
       lives: this.lives,
-      stamina: this.rats.find((r) => r.controller === 'p1')?.stamina ?? 1,
+      stamina: this.rats.find((r) => r.controller === this.localSlot)?.stamina ?? 1,
+      localSlot: this.localSlot,
+      squad: this.squad,
       digsLeft: this.digsLeft,
+      digsMax: this.level.digs,
+      gnawsLeft: this.gnawsLeft,
+      aimedAt: this.human.state === 'aim' && this.human.aim ? this.human.aim.rid : null,
+      tunnels: this.tunnelInfo(),
       suspicion: Math.min(100, this.suspicion),
       awake: p.awake,
       phaseLeft: p.left,
       command: this.command,
       rats: this.rats.map((r) => ({
-        id: r.id, name: r.name, color: r.color, controller: r.controller, state: r.state, carrying: r.carrying,
+        id: r.id, name: r.pname || r.name, color: r.color, controller: r.controller, state: r.state, carrying: r.carrying,
         helping: r.helping != null, stuck: r.state === 'stuck', respawn: r.respawn,
       })),
     };

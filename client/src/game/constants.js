@@ -20,12 +20,15 @@ export const DOOR_TILE = { x: 19, y: 21 };
 
 export const MODES = {
   solo: { label: 'Solo Rat', rats: 1, targetMul: 1, desc: 'One rat, every crumb for yourself.' },
-  squad: { label: 'Rat Squad', rats: 3, targetMul: 1.9, desc: 'Lead 2 AI buddies. Tab to switch rat, 1/2/3 to give orders.' },
   coop: { label: '2-Player Co-op', rats: 2, targetMul: 1.5, desc: 'Two players, one keyboard: WASD + Arrows.' },
+  online: { label: 'Online Squad', rats: 3, targetMul: 1.7, desc: 'Share a room code and raid the kitchen with up to 3 friends.' },
 };
+// online squads: target multiplier by squad size
+export const ONLINE_MUL = { 2: 1.5, 3: 1.7, 4: 2.0 };
 
 export const RAT_LOOKS = [
   { name: 'Nibbles', color: '#8a8580', belly: '#c9c2b8' },
   { name: 'Squeak', color: '#8c6a4c', belly: '#cdb497' },
   { name: 'Whiskers', color: '#ece6dc', belly: '#ffffff' },
+  { name: 'Pip', color: '#b9825a', belly: '#e8cfae' },
 ];

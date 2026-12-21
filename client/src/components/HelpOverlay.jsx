@@ -7,7 +7,7 @@ const ROWS = (mode) => {
     ['Turn without a mouse', '←  →   or two-finger swipe'],
     ['Sprint', 'Shift   (uses stamina)'],
     ['Grab food (one press)', 'E   or left click'],
-    ['Pick up · help carry · free a friend · drop', 'E'],
+    ['Pick up · help carry · free a friend · drop · knock a counter item off', 'E'],
     ['Dig a tunnel (wall or floor)', 'hold Q   or right click'],
     ['Hide in a hole / pick exit', 'Q at a hole, then A / D, E to pop out'],
   ];
@@ -15,11 +15,9 @@ const ROWS = (mode) => {
     ['Rat view ↔ overhead map', 'V'],
     ['Fullscreen', 'F'],
     ['Controls (this screen)', 'H'],
+    ['Climb the table leg, towel, cord or drawers · jump down', 'C'],
+    ['Hold: gnaw into wood or plastic for a hideout · baseboard tunnel', 'G'],
     ['Pause / free the mouse · sensitivity', 'Esc'],
-  ];
-  const squad = [
-    ['Switch rat', 'Tab'],
-    ['Order: steal · follow me · hide', '1  2  3'],
   ];
   const p2 = [
     ['P2 walk / turn', '↑ ↓ / ← →'],
@@ -27,7 +25,7 @@ const ROWS = (mode) => {
     ['P2 steal · help', 'Enter'],
     ['P2 dig · hole', 'Right Shift'],
   ];
-  return [['Your rat', p1], ...(mode === 'squad' ? [['Squad', squad]] : []), ...(mode === 'coop' ? [['Player 2', p2]] : []), ['Game', general]];
+  return [['Your rat', p1], ...(mode === 'coop' ? [['Player 2', p2]] : []), ['Game', general]];
 };
 
 const TIPS = [
