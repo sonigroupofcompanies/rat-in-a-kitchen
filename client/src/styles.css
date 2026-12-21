@@ -496,3 +496,7 @@ body {
 @keyframes rl-blink { 0%, 93%, 100% { transform: scaleY(1); } 96% { transform: scaleY(0.1); } }
 @keyframes rl-breathe { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(1.018); } }
 @media (prefers-reduced-motion: reduce) { .rat-logo * { animation: none !important; } }
+
+/* SVG icons (replace emoji) */
+.ico { width: 1.15em; height: 1.15em; vertical-align: -0.2em; display: inline-block; flex: none; overflow: visible; }
+.mode-icon .ico { width: 1.7em; height: 1.7em; margin-right: 2px; }

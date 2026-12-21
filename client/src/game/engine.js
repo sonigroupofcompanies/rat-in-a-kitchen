@@ -66,7 +66,7 @@ export class Game {
     this.score = 0;
     this.stolen = 0;
     this.caught = 0;
-    this.lives = mode === 'solo' ? 3 : mode === 'coop' ? 4 : 5;
+    this.lives = mode === 'solo' ? 3 : 5;
     this.digsLeft = level.digs;
     this.gnawsLeft = 3; // hideouts a rat can chew into wood and plastic per night
     this.suspicion = 0;
@@ -107,7 +107,7 @@ export class Game {
     const n = this.squad;
     this.rats = [];
     for (let i = 0; i < n; i++) {
-      const controller = controllers?.[i] || (i === 0 ? 'p1' : mode === 'coop' ? 'p2' : 'ai');
+      const controller = controllers?.[i] || (i === 0 ? 'p1' : 'ai');
       const rat = this.makeRat(i, controller);
       if (names?.[i]) rat.pname = names[i];
       this.rats.push(rat);

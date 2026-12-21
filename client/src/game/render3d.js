@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { EMOJI, iconDataUrl } from '../ui/icons.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createAmbient } from './ambient3d';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
@@ -43,18 +44,68 @@ function sphere(r, mat, sx = 1, sy = 1, sz = 1, x = 0, y = 0, z = 0) {
   return m;
 }
 
+// SVG icons (replace emoji) drawn onto label canvases
+const iconImgs = new Map();
+let iconEpoch = 0; // bumps when an icon finishes loading, so labels that used it redraw
+function iconImg(name) {
+  let im = iconImgs.get(name);
+  if (!im) {
+    im = new Image();
+    im.onload = () => { iconEpoch++; im.ok = true; for (const f of iconWaiters) f(); };
+    im.src = iconDataUrl(name, 96);
+    iconImgs.set(name, im);
+  }
+  return im;
+}
+const iconWaiters = new Set();
+const EMO_RE = new RegExp(`(${Object.keys(EMOJI).sort((a, b) => b.length - a.length).join('|')})\uFE0F?`, 'gu');
+function richParts(text) {
+  const out = []; let last = 0, m;
+  EMO_RE.lastIndex = 0;
+  while ((m = EMO_RE.exec(text))) {
+    if (m.index > last) out.push({ v: text.slice(last, m.index) });
+    out.push({ n: EMOJI[m[1]] });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push({ v: text.slice(last) });
+  return out;
+}
+function richWidth(ctx, parts, size) {
+  let w = 0;
+  for (const p of parts) w += p.n ? size * 1.05 : ctx.measureText(p.v).width;
+  return w;
+}
+function richDraw(ctx, parts, cx, cy, size, maxW) {
+  const w = richWidth(ctx, parts, size), k = w > maxW ? maxW / w : 1;
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(k, 1);
+  ctx.textAlign = 'left';
+  let x = -w / 2;
+  for (const p of parts) {
+    if (p.n) { const im = iconImg(p.n); if (im.ok) ctx.drawImage(im, x, -size * 0.55, size * 1.05, size * 1.05); x += size * 1.05; }
+    else { ctx.fillText(p.v, x, 0); x += ctx.measureText(p.v).width; }
+  }
+  ctx.restore();
+}
+
 const emojiCache = new Map();
 function emojiTexture(e) {
   if (emojiCache.has(e)) return emojiCache.get(e);
   const c = document.createElement('canvas');
   c.width = c.height = 128;
   const ctx = c.getContext('2d');
-  ctx.font = `100px ${EMOJI_FONT}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(e, 64, 72);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
+  const draw = () => {
+    ctx.clearRect(0, 0, 128, 128);
+    const n = EMOJI[e.replace(/\uFE0F/g, '')];
+    const im = n && iconImg(n);
+    if (im && im.ok) ctx.drawImage(im, 8, 8, 112, 112);
+    else if (!n) { ctx.font = `100px ${EMOJI_FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(e, 64, 72); }
+    t.needsUpdate = true;
+  };
+  draw();
+  const n0 = EMOJI[e.replace(/\uFE0F/g, '')];
+  if (n0 && !iconImg(n0).ok) { const f = () => { if (iconImg(n0).ok) { draw(); iconWaiters.delete(f); } }; iconWaiters.add(f); }
   emojiCache.set(e, t);
   return t;
 }
@@ -85,14 +136,15 @@ function textSprite(height = 0.42, { depthTest = true } = {}) {
   s.renderOrder = 10;
   let key = '';
   s.userData.set = (text, { color = '#fff', bg = 'rgba(0,0,0,0.6)', bar = null, barColor = '#7cf07c', weight = 700, size = 46 } = {}) => {
-    const k = `${text}|${color}|${bg}|${bar == null ? '' : Math.round(bar * 25)}|${weight}|${size}`;
+    const k = `${iconEpoch}|${text}|${color}|${bg}|${bar == null ? '' : Math.round(bar * 25)}|${weight}|${size}`;
     if (k === key) return;
     key = k;
     ctx.clearRect(0, 0, 512, 128);
     ctx.font = `${weight} ${size}px system-ui, -apple-system, ${EMOJI_FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const w = Math.min(500, ctx.measureText(text).width + 36);
+    const parts = richParts(String(text));
+    const w = Math.min(500, richWidth(ctx, parts, size) + 36);
     if (bg) {
       ctx.fillStyle = bg;
       ctx.beginPath();
@@ -100,7 +152,7 @@ function textSprite(height = 0.42, { depthTest = true } = {}) {
       ctx.fill();
     }
     ctx.fillStyle = color;
-    ctx.fillText(text, 256, 46, 480);
+    richDraw(ctx, parts, 256, 46, size, 480);
     if (bar != null) {
       ctx.fillStyle = 'rgba(255,255,255,0.2)';
       ctx.fillRect(256 - w / 2 + 18, 88, w - 36, 16);

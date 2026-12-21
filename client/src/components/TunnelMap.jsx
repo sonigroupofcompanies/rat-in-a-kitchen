@@ -1,5 +1,7 @@
 import React from 'react';
 import { WIDTH, HEIGHT } from '../game/constants';
+import { Icon, Rich } from '../ui/Icon';
+import { ICONS } from '../ui/icons';
 
 /**
  * Cut-away of the tunnel network, shown while a rat is underground.
@@ -19,7 +21,7 @@ export default function TunnelMap({ t }) {
   return (
     <div className="tunnelmap glass" aria-label="Tunnel map">
       <div className="tm-title">
-        <span>🕳️ Underground</span>
+        <span><Icon n="hole" /> Underground</span>
         <small>{t.travelling ? 'scurrying through the tunnels…' : '←/→ pick an exit · E pop out'}</small>
       </div>
       <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="tm-svg">
@@ -56,9 +58,9 @@ export default function TunnelMap({ t }) {
               {on && <circle r="58" fill="none" stroke="#ffd34d" strokeWidth="8" className="tm-pulse" />}
               <circle r={isNest ? 46 : 32} fill={h.open ? '#120b06' : '#2d241c'} stroke={h.open ? '#c9a26b' : '#66594a'} strokeWidth="8" />
               {h.open ? (
-                <text y={isNest ? 12 : 11} textAnchor="middle" fontSize={isNest ? 34 : 30} fontWeight="800" fill="#ffe9bd">{isNest ? '🐀' : n}</text>
+                isNest ? <g transform="translate(-22 -22) scale(1.4)" dangerouslySetInnerHTML={{ __html: ICONS.rat }} /> : <text y="11" textAnchor="middle" fontSize="30" fontWeight="800" fill="#ffe9bd">{n}</text>
               ) : (
-                <text y="11" textAnchor="middle" fontSize="30" fill="#9b8c79">✕</text>
+                <g transform="translate(-10 -10) scale(.62)" style={{ color: '#9b8c79' }} dangerouslySetInnerHTML={{ __html: ICONS.x }} />
               )}
               {isNest && <text y="-62" textAnchor="middle" fontSize="30" fontWeight="800" fill="#ffd34d">NEST</text>}
             </g>

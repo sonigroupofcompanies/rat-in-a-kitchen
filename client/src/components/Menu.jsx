@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { login, serverStatus } from '../api';
 import { MODES } from '../game/constants';
 import RatLogo from './RatLogo';
+import { Icon, Rich } from '../ui/Icon';
 
 export default function Menu({ player, setPlayer, mode, setMode, onPlay, onHowTo, onBoard, onLogout, onIntro }) {
   const [name, setName] = useState('');
@@ -40,14 +41,14 @@ export default function Menu({ player, setPlayer, mode, setMode, onPlay, onHowTo
       ) : (
         <div className="card">
           <div className="welcome">
-            Welcome back, <b>{player.name}</b> · Level {player.unlockedLevel} unlocked · ⭐ {Object.values(player.best || {}).reduce((s, b) => s + (b.stars || 0), 0)}
-            <button className="link" onClick={onLogout}>switch rat</button>
+            Welcome back, <b>{player.name}</b> · Level {player.unlockedLevel} unlocked · <Icon n="star" /> {Object.values(player.best || {}).reduce((s, b) => s + (b.stars || 0), 0)}
+            <button className="link" onClick={onLogout}>change player</button>
           </div>
           <h3>Choose how to play</h3>
           <div className="modes">
             {Object.entries(MODES).map(([k, m]) => (
               <button key={k} className={`mode ${mode === k ? 'on' : ''}`} onClick={() => setMode(k)}>
-                <div className="mode-icon">{k === 'solo' ? '🐀' : k === 'online' ? '🌐🐀🌐' : '🐀🎮🐀'}</div>
+                <div className="mode-icon">{k === 'solo' ? <Icon n="rat" /> : k === 'online' ? <><Icon n="globe" /><Icon n="rat" /><Icon n="globe" /></> : <><Icon n="rat" /><Icon n="gamepad" /><Icon n="rat" /></>}</div>
                 <div className="mode-name">{m.label}</div>
                 <div className="mode-desc">{m.desc}</div>
               </button>
@@ -58,15 +59,15 @@ export default function Menu({ player, setPlayer, mode, setMode, onPlay, onHowTo
       )}
 
       <div className="menu-links">
-        <button className="btn" onClick={onIntro}>🎬 Watch intro</button>
-        <button className="btn" onClick={onHowTo}>📖 How to play</button>
-        <button className="btn" onClick={onBoard}>🏆 Leaderboard</button>
+        <button className="btn" onClick={onIntro}><Icon n="clapper" /> Watch intro</button>
+        <button className="btn" onClick={onHowTo}><Icon n="book" /> How to play</button>
+        <button className="btn" onClick={onBoard}><Icon n="trophy" /> Leaderboard</button>
       </div>
       <div className="studio-credit"><span>A game by</span> <b>Perlevel</b></div>
       <div className="status">
         {status == null ? 'Checking server…' : status.ok
-          ? status.db === 'mongodb' ? '🟢 Online · progress saved to MongoDB' : '🟡 Server online · MongoDB not connected (progress kept in memory)'
-          : '🔴 Server offline · progress saved in this browser only'}
+          ? status.db === 'mongodb' ? <><Icon n="dot-green" /> Online · progress saved to MongoDB</> : <><Icon n="dot-yellow" /> Server online · MongoDB not connected (progress kept in memory)</>
+          : <><Icon n="dot-red" /> Server offline · progress saved in this browser only</>}
       </div>
     </div>
   );

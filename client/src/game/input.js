@@ -2,15 +2,12 @@
 // WASD walks (camera-relative); the mouse / touchpad turns the camera. Arrow ←/→ also turn it.
 const P1 = { up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], act: ['KeyE', 'Space'], dig: ['KeyQ'], gnaw: ['KeyG'], sprint: ['ShiftLeft'], climb: ['KeyC'], turnL: [], turnR: [] };
 const P1_SOLO_EXTRA = { up: ['ArrowUp'], down: ['ArrowDown'], left: [], right: [], act: ['Enter'], dig: ['Period'], gnaw: ['Semicolon'], sprint: ['ShiftRight'], climb: [], turnL: ['ArrowLeft'], turnR: ['ArrowRight'] };
-// Player 2 has no mouse: ↑/↓ walk, ←/→ turn.
-const P2 = { up: ['ArrowUp'], down: ['ArrowDown'], left: [], right: [], act: ['Enter', 'Slash'], dig: ['ShiftRight', 'Period'], gnaw: ['Semicolon'], sprint: ['ControlRight', 'Quote'], climb: ['Comma'], turnL: ['ArrowLeft'], turnR: ['ArrowRight'] };
 const CAPTURE = new Set(['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'Slash', 'F1', 'Quote']);
 
 export function createInput(mode) {
   const down = new Set();
   const pressed = new Set();
-  const p1 = mode === 'coop' ? P1 : Object.fromEntries(Object.entries(P1).map(([k, v]) => [k, [...v, ...P1_SOLO_EXTRA[k]]]));
-  const p2 = P2;
+  const p1 = Object.fromEntries(Object.entries(P1).map(([k, v]) => [k, [...v, ...P1_SOLO_EXTRA[k]]]));
 
   const onDown = (e) => {
     if (CAPTURE.has(e.code)) e.preventDefault();
@@ -46,7 +43,6 @@ export function createInput(mode) {
     read() {
       const out = {
         p1: player(p1),
-        p2: mode === 'coop' ? player(p2) : null,
         tabP: pressed.has('Tab'),
         cmd: pressed.has('Digit1') ? 'steal' : pressed.has('Digit2') ? 'follow' : pressed.has('Digit3') ? 'hide' : pressed.has('Digit4') ? 'distract' : null,
         pauseP: pressed.has('Escape') || pressed.has('KeyP'),

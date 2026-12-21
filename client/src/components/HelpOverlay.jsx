@@ -1,4 +1,5 @@
 import React from 'react';
+import { Icon, Rich } from '../ui/Icon';
 
 const ROWS = (mode) => {
   const p1 = [
@@ -19,13 +20,7 @@ const ROWS = (mode) => {
     ['Hold: gnaw into wood or plastic for a hideout · baseboard tunnel', 'G'],
     ['Pause / free the mouse · sensitivity', 'Esc'],
   ];
-  const p2 = [
-    ['P2 walk / turn', '↑ ↓ / ← →'],
-    ['P2 sprint', 'Right Ctrl  or  \''],
-    ['P2 steal · help', 'Enter'],
-    ['P2 dig · hole', 'Right Shift'],
-  ];
-  return [['Your rat', p1], ...(mode === 'coop' ? [['Player 2', p2]] : []), ['Game', general]];
+  return [['Your rat', p1], ['Game', general]];
 };
 
 const TIPS = [
@@ -55,7 +50,7 @@ export default function HelpOverlay({ mode, onClose }) {
           </div>
           <div className="help-tips">
             <h4>Rat wisdom</h4>
-            {TIPS.map((t) => <p key={t}>{t}</p>)}
+            {TIPS.map((t) => <p key={t}><Rich>{t}</Rich></p>)}
           </div>
         </div>
         <button className="btn primary" onClick={onClose}>Back to the heist (H)</button>

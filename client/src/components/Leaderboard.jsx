@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { leaderboard } from '../api';
 import { LEVELS } from '../game/levels';
 import { MODES } from '../game/constants';
+import { Icon, Rich } from '../ui/Icon';
 
 export default function Leaderboard({ onBack }) {
   const [level, setLevel] = useState(0);
@@ -18,7 +19,7 @@ export default function Leaderboard({ onBack }) {
     <div className="screen">
       <div className="topbar">
         <button className="btn" onClick={onBack}>← Back</button>
-        <h2>🏆 Leaderboard</h2>
+        <h2><Icon n="trophy" /> Leaderboard</h2>
         <span />
       </div>
       <div className="card">
@@ -34,12 +35,12 @@ export default function Leaderboard({ onBack }) {
         {rows && rows.length > 0 && (
           <table className="board">
             <thead>
-              <tr><th>#</th><th>Rat</th><th>{level ? 'Score' : 'Total best'}</th><th>★</th><th>{level ? 'Mode' : 'Reached'}</th></tr>
+              <tr><th>#</th><th>Rat</th><th>{level ? 'Score' : 'Total best'}</th><th><Icon n="star" /></th><th>{level ? 'Mode' : 'Reached'}</th></tr>
             </thead>
             <tbody>
               {rows.map((r, i) => (
                 <tr key={i}>
-                  <td>{['🥇', '🥈', '🥉'][i] || i + 1}</td>
+                  <td>{['medal1', 'medal2', 'medal3'][i] ? <Icon n={['medal1', 'medal2', 'medal3'][i]} /> : i + 1}</td>
                   <td>{r.name}</td>
                   <td>{r.score}</td>
                   <td>{r.stars}</td>

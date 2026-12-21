@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { play } from '../game/audio';
 import { narrate, stopVoice, isVoiceOn, setVoiceOn, voiceSupported } from '../game/voice';
 import { INTRO_LINES, INTRO_SECS } from '../game/story';
+import { Icon, Rich } from '../ui/Icon';
+import { ICONS } from '../ui/icons';
 
 // A storybook intro made of paper cut-outs. Shown to first-time players; replayable from the menu.
 
@@ -132,7 +134,7 @@ const SCENES = [
           <circle cx="560" cy="510" r="36" fill="#8e44ad" />
         </Cut>
         <Cut anim="peek" delay={1.3}><Rat x={180} y={780} s={0.7} /></Cut>
-        <Cut anim="pop" delay={1.6}><text x="230" y="660" fontSize="80">❗</text></Cut>
+        <Cut anim="pop" delay={1.6}><g transform="translate(200 580) scale(3)" dangerouslySetInnerHTML={{ __html: ICONS.exclaim }} /></Cut>
       </>
     ),
   },
@@ -345,7 +347,7 @@ export default function PaperIntro({ onDone }) {
       <div className="intro-dots">
         {[...SCENES, null].map((_, k) => <span key={k} className={k === i ? 'on' : ''} />)}
       </div>
-      {voiceSupported && <button className="skip voice-btn" onClick={toggleVoice} title="Narration">{voice ? '🗣️ Voice on' : '🤐 Voice off'}</button>}
+      {voiceSupported && <button className="skip voice-btn" onClick={toggleVoice} title="Narration">{voice ? <><Icon n="talk" /> Voice on</> : <><Icon n="talk-off" /> Voice off</>}</button>}
       <button className="skip" onClick={(e) => { e.stopPropagation(); finish(); }}>Skip ▸▸</button>
     </div>
   );

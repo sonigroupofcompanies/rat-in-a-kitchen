@@ -20,7 +20,6 @@ export const DOOR_TILE = { x: 19, y: 21 };
 
 export const MODES = {
   solo: { label: 'Solo Rat', rats: 1, targetMul: 1, desc: 'One rat, every crumb for yourself.' },
-  coop: { label: '2-Player Co-op', rats: 2, targetMul: 1.5, desc: 'Two players, one keyboard: WASD + Arrows.' },
   online: { label: 'Online Squad', rats: 3, targetMul: 1.7, desc: 'Share a room code and raid the kitchen with up to 3 friends.' },
 };
 // online squads: target multiplier by squad size

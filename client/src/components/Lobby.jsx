@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { LEVELS } from '../game/levels';
+import { Icon, Rich } from '../ui/Icon';
 import { connect, send, leave, subscribe, session } from '../net/online';
 
 const randomName = () => `Rat${Math.floor(100 + Math.random() * 900)}`;
@@ -35,7 +36,7 @@ export default function Lobby({ player, onBack }) {
       <div className="screen lobby">
         <div className="topbar">
           <button className="btn" onClick={onBack}>← Back</button>
-          <h2>🐀 Online Squad</h2>
+          <h2><Icon n="rat" /> Online Squad</h2>
           <span />
         </div>
         <div className="lobby-card">
@@ -58,7 +59,7 @@ export default function Lobby({ player, onBack }) {
               <button className="btn primary" disabled={busy || code.length !== 6 || !name.trim()} onClick={join}>Join</button>
             </div>
           </div>
-          {err && <div className="lobby-err">⚠️ {err}</div>}
+          {err && <div className="lobby-err"><Icon n="warn" /> {err}</div>}
         </div>
       </div>
     );
@@ -73,19 +74,19 @@ export default function Lobby({ player, onBack }) {
     <div className="screen lobby">
       <div className="topbar">
         <button className="btn" onClick={exit}>← Leave room</button>
-        <h2>🐀 Room</h2>
+        <h2><Icon n="rat" /> Room</h2>
         <span />
       </div>
       <div className="lobby-card">
         <div className="room-code" onClick={copy} title="Click to copy">
           <small>ROOM CODE</small>
           <b>{room.code}</b>
-          <em>{copied ? '✓ copied' : 'click to copy · share it with your friends'}</em>
+          <em>{copied ? <><Icon n="check" /> copied</> : 'click to copy · share it with your friends'}</em>
         </div>
         <div className="seats">
           {seats.map(({ slot, p }) => (
             <div key={slot} className={`seat ${p ? 'human' : 'open'} ${p && p.slot === session.slot ? 'me' : ''}`}>
-              <span className="seat-icon">{p ? '🐀' : '🪑'}</span>
+              <span className="seat-icon"><Icon n={p ? 'rat' : 'seat'} /></span>
               <span className="seat-name">{p ? p.name : 'Open seat'}</span>
               <small>{p ? (p.host ? 'HOST' : p.slot === session.slot ? 'YOU' : 'PLAYER') : 'waiting for a friend'}</small>
             </div>
@@ -105,7 +106,7 @@ export default function Lobby({ player, onBack }) {
               <span>Night</span>
               {LEVELS.map((l) => (
                 <button key={l.n} className={`chip ${room.level === l.n ? 'on' : ''}`} disabled={l.n > unlocked}
-                  title={l.name} onClick={() => send({ t: 'config', size: room.size, level: l.n })}>{l.n > unlocked ? '🔒' : l.n}</button>
+                  title={l.name} onClick={() => send({ t: 'config', size: room.size, level: l.n })}>{l.n > unlocked ? <Icon n="lock" /> : l.n}</button>
               ))}
             </div>
             <p className="muted center">Night {room.level}: {LEVELS[room.level - 1].name}</p>
@@ -114,7 +115,7 @@ export default function Lobby({ player, onBack }) {
         ) : (
           <p className="center waiting">Waiting for the host to start night {room.level}: {LEVELS[room.level - 1].name}…</p>
         )}
-        {err && <div className="lobby-err">⚠️ {err}</div>}
+        {err && <div className="lobby-err"><Icon n="warn" /> {err}</div>}
       </div>
     </div>
   );

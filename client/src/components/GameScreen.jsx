@@ -10,6 +10,7 @@ import { STORY, NARRATOR, LOSE_LINES } from '../game/story';
 import { LEVELS } from '../game/levels';
 import { FOOD } from '../game/food';
 import { hintFor, compassTo, awarenessOf } from '../game/hints';
+import { Icon, Rich } from '../ui/Icon';
 import { session, subscribe, send, sendRaw } from '../net/online';
 import { snapshotGame, createGuestSync, createInputSender, createRemoteInputs, seatsFor } from '../net/netsync';
 import HelpOverlay from './HelpOverlay';
@@ -117,9 +118,9 @@ export default function GameScreen({ levelNum, mode, online, onFinish, onRetry, 
     const game = new Game({ levelNum, mode, onEvent, ...(isOnline ? { squad, ...seatsFor(roster, squad) } : {}) });
     game.localSlot = mySlot;
     gameRef.current = game;
-    const input = createInput(mode === 'coop' ? 'coop' : 'solo');
+    const input = createInput('solo');
     // one camera per human player; yaw/pitch = where the camera looks, W walks that way
-    const views = [{ slot: mySlot, yaw: 0, pitch: 0.05 }, ...(mode === 'coop' ? [{ slot: 'p2', yaw: 0, pitch: 0.05 }] : [])];
+    const views = [{ slot: mySlot, yaw: 0, pitch: 0.05 }];
     if (import.meta.env.DEV) { window.__game = game; window.__views = views; window.__r3d = r3d; }
 
     // ---- Mouse / touchpad camera ----
@@ -188,7 +189,6 @@ export default function GameScreen({ levelNum, mode, online, onFinish, onRetry, 
     document.addEventListener('pointerlockchange', lockChange);
 
     // Rat view: WASD walk relative to the camera (A/D strafe). Arrows ←/→ turn the camera.
-    // Player 2 in co-op has no mouse: ↑/↓ walk, ←/→ turn.
     const toRatControls = (inp, v, rat, dt) => {
       if (!inp || !rat) return inp;
       if (viewModeRef.current === 'top') return inp;
@@ -303,7 +303,6 @@ export default function GameScreen({ levelNum, mode, online, onFinish, onRetry, 
         }
       } else if (!pausedRef.current && !helpRef.current && introRef.current <= 0) {
         inp.p1 = toRatControls(withMouse(inp.p1), views[0], ratFor('p1'), dt);
-        if (views[1]) inp.p2 = toRatControls(inp.p2, views[1], ratFor('p2'), dt);
         game.update(dt, inp);
       }
       r3d.render(game, drawViews());
@@ -320,7 +319,7 @@ export default function GameScreen({ levelNum, mode, online, onFinish, onRetry, 
           const r = ratFor(v.slot);
           return {
             slot: v.slot,
-            hint: hintFor(game, r, v.slot, mode === 'coop'),
+            hint: hintFor(game, r, v.slot),
             compass: viewModeRef.current === 'rat' ? compassTo(game, r, v.yaw) : null,
             seen: awarenessOf(game, r),
             stamina: r ? r.stamina : 1,
@@ -381,11 +380,11 @@ export default function GameScreen({ levelNum, mode, online, onFinish, onRetry, 
       <div className="letterbox top" />
       <div className="letterbox bottom" />
       {flash > 0 && <div key={flash} className="hit-flash" />}
-      {isOnline && session.code && <div className="net-tag">🌐 {session.code}</div>}
+      {isOnline && session.code && <div className="net-tag"><Icon n="globe" /> {session.code}</div>}
       {netMsg && (
         <div className="overlay">
           <div className="card center">
-            <h2>🌐 {netMsg}</h2>
+            <h2><Icon n="globe" /> {netMsg}</h2>
             <button className="btn primary" onClick={onQuit}>Back to menu</button>
           </div>
         </div>
@@ -395,9 +394,8 @@ export default function GameScreen({ levelNum, mode, online, onFinish, onRetry, 
         return lvl > 0.02 ? <div className="seen-glow" style={{ opacity: Math.min(1, lvl * 0.9) }} /> : null;
       })()}
       {hud && !intro && hud.aimedAt != null && hud.rats.some((r) => r.id === hud.aimedAt && (hud.mode === 'online' ? r.controller === hud.localSlot : r.controller !== 'ai')) && (
-        <div className="aimed-warning"><span>🔫 AIMED AT — sidestep!</span></div>
+        <div className="aimed-warning"><span><Icon n="pistol" /> AIMED AT — sidestep!</span></div>
       )}
-      {mode === 'coop' && viewMode === 'rat' && <div className="split" />}
       <canvas ref={miniRef} className={`minimap ${viewMode === 'top' || intro ? 'hidden' : ''}`} width={WIDTH} height={HEIGHT} />
 
       {hud && !intro && (
@@ -405,23 +403,23 @@ export default function GameScreen({ levelNum, mode, online, onFinish, onRetry, 
           <TopLeft hud={hud} />
           <TopCenter hud={hud} />
           <div className="hud-buttons">
-            <button onMouseDown={noFocus} onClick={toggleView} title="Switch view (V)">{viewMode === 'rat' ? '🗺️' : '🐀'}</button>
-            <button onMouseDown={noFocus} onClick={cycleAudio} title={audioMode === 'all' ? 'Sound: effects + voice (click: voice off)' : audioMode === 'fx' ? 'Sound: effects only (click: mute)' : 'Sound off (click: on)'}>{audioMode === 'all' ? '🔊' : audioMode === 'fx' ? '🔉' : '🔇'}</button>
-            <button onMouseDown={noFocus} onClick={() => setPause(true)} title="Pause · controls · fullscreen (Esc)">⏸</button>
+            <button onMouseDown={noFocus} onClick={toggleView} title="Switch view (V)">{viewMode === 'rat' ? <Icon n="map" /> : <Icon n="rat" />}</button>
+            <button onMouseDown={noFocus} onClick={cycleAudio} title={audioMode === 'all' ? 'Sound: effects + voice (click: voice off)' : audioMode === 'fx' ? 'Sound: effects only (click: mute)' : 'Sound off (click: on)'}><Icon n={audioMode === 'all' ? 'sound-on' : audioMode === 'fx' ? 'sound-mid' : 'sound-off'} /></button>
+            <button onMouseDown={noFocus} onClick={() => setPause(true)} title="Pause · controls · fullscreen (Esc)"><Icon n="pause" /></button>
           </div>
           <Team hud={hud} onOrder={order} />
           {hud.tunnels.under && <TunnelMap t={hud.tunnels} />}
           <div className={`prompts n${hud.views.length}`}>
-            {hud.views.map((v) => <Prompt key={v.slot} v={v} coop={mode === 'coop'} time={hud.time} />)}
+            {hud.views.map((v) => <Prompt key={v.slot} v={v} time={hud.time} />)}
           </div>
           {viewMode === 'rat' && !locked && tipOn && !(typeof localStorage !== 'undefined' && localStorage.getItem('rik-tip-seen')) && (
-            <div className="mouse-tip">🖱️ Click the game to look around with your mouse or touchpad · WASD to walk</div>
+            <div className="mouse-tip"><Icon n="mouse" /> Click the game to look around with your mouse or touchpad · WASD to walk</div>
           )}
         </>
       )}
 
       <div className="toasts">
-        {!intro && toasts.map((t) => <div key={t.id} className="toast">{t.text}</div>)}
+        {!intro && toasts.map((t) => <div key={t.id} className="toast"><Rich>{t.text}</Rich></div>)}
       </div>
 
       {intro && (
@@ -429,11 +427,11 @@ export default function GameScreen({ levelNum, mode, online, onFinish, onRetry, 
           <div className="nc-night">Night {level.n}</div>
           <div className="nc-name">{level.name}</div>
           {STORY[levelNum] && (
-            <div className="nc-story"><span className="nc-who">🐀 {NARRATOR}</span>“{STORY[levelNum].story}”</div>
+            <div className="nc-story"><span className="nc-who"><Icon n="rat" /> {NARRATOR}</span>“{STORY[levelNum].story}”</div>
           )}
-          <div className="nc-intro">💡 {level.intro}</div>
+          <div className="nc-intro"><Icon n="bulb" /> {level.intro}</div>
           <div className="nc-goal">
-            🎯 Steal <b>{Math.round((level.target * MODES[mode].targetMul) / 5) * 5}</b> points of food and bring it to a hole before dawn
+            <Icon n="target" /> Steal <b>{Math.round((level.target * MODES[mode].targetMul) / 5) * 5}</b> points of food and bring it to a hole before dawn
           </div>
           <div className="nc-skip">Press any key</div>
           <div className="nc-credit">A game by Perlevel</div>
@@ -450,7 +448,7 @@ export default function GameScreen({ levelNum, mode, online, onFinish, onRetry, 
             <button className="btn primary" onClick={() => { setPause(false); try { canvasRef.current.requestPointerLock?.(); } catch { /* ignore */ } }}>Resume</button>
             <div className="settings">
               <label>
-                <span>🖱️ Look sensitivity</span>
+                <span><Icon n="mouse" /> Look sensitivity</span>
                 <input type="range" min="0.3" max="2.5" step="0.1" value={settings.sens} onChange={(e) => setSettings({ sens: Number(e.target.value) })} />
                 <b>{settings.sens.toFixed(1)}×</b>
               </label>
@@ -469,16 +467,16 @@ export default function GameScreen({ levelNum, mode, online, onFinish, onRetry, 
       {result && (
         <div className="overlay">
           <div className="card center result">
-            <div className="result-icon">{result.won ? '🧀🐀🧀' : '🪤'}</div>
+            <div className="result-icon">{result.won ? <><Icon n="cheese" /><Icon n="rat" /><Icon n="cheese" /></> : <Icon n="trap" />}</div>
             <h2>{result.won ? 'Night cleared!' : 'Busted!'}</h2>
             <p className="muted">{result.reason}</p>
             {result.won && STORY[levelNum] && (
-              <p className="outro"><span className="nc-who">🐀 {NARRATOR}</span>{STORY[levelNum].win}</p>
+              <p className="outro"><span className="nc-who"><Icon n="rat" /> {NARRATOR}</span>{STORY[levelNum].win}</p>
             )}
             {result.won && STORY[levelNum] && STORY[levelNum].ending && (
               <div className="epilogue">{STORY[levelNum].ending.map((t, i) => <p key={i}>{t}</p>)}</div>
             )}
-            <div className="big-stars">{[1, 2, 3].map((s) => (result.stars >= s ? '★' : '☆')).join(' ')}</div>
+            <div className="big-stars">{[1, 2, 3].map((s) => <Icon key={s} n={result.stars >= s ? 'star' : 'star-o'} />)}</div>
             <div className="result-stats">
               <div><b>{result.score}</b><span>score</span></div>
               <div><b>{result.target}</b><span>target</span></div>
@@ -506,15 +504,15 @@ function TopLeft({ hud }) {
   return (
     <div className="hud-tl">
       <div className="tl-score" title={`Night ${hud.level.n} · ${hud.level.name}`}>
-        <span className="tl-icon">🧀</span>
+        <span className="tl-icon"><Icon n="cheese" /></span>
         <div className="bar"><div className={`fill ${pct >= 100 ? 'done' : ''}`} style={{ width: `${pct}%` }} /></div>
         <b>{hud.score}</b><small>/ {hud.target}</small>
       </div>
       <div className="tl-row">
-        <span title={`Night ${hud.level.n} · ${hud.level.name} — time until dawn`}>🌙{hud.level.n} ⏱ {fmt(hud.timeLeft)}</span>
-        <span title="Lives">{'❤️'.repeat(Math.max(0, hud.lives))}</span>
+        <span title={`Night ${hud.level.n} · ${hud.level.name} — time until dawn`}><Icon n="moon" />{hud.level.n} <Icon n="timer" /> {fmt(hud.timeLeft)}</span>
+        <span title="Lives">{Array.from({ length: Math.max(0, hud.lives) }, (_, i) => <Icon key={i} n="heart" />)}</span>
         <span className="dig-count" title={`New tunnels you can still dig tonight: ${hud.digsLeft} of ${hud.digsMax}`}>
-          ⛏
+          <Icon n="pickaxe" />
           <span className="dig-pips">
             {Array.from({ length: hud.digsMax }, (_, i) => <i key={i} className={i < hud.digsLeft ? '' : 'used'} />)}
           </span>
@@ -528,7 +526,7 @@ function TopCenter({ hud }) {
   return (
     <div className="hud-tc">
       <div className={`phase ${hud.awake ? 'awake' : 'asleep'}`}>
-        {hud.awake ? `💡 HUMAN AWAKE · ${Math.ceil(hud.phaseLeft)}s` : `🌙 Human asleep · wakes in ${Math.ceil(hud.phaseLeft)}s`}
+        {hud.awake ? <><Icon n="bulb" /> HUMAN AWAKE · {Math.ceil(hud.phaseLeft)}s</> : <><Icon n="moon" /> Human asleep · wakes in {Math.ceil(hud.phaseLeft)}s</>}
       </div>
       <div className="timeline" title="Tonight — yellow = human awake">
         {hud.windows.map(([a, b], i) => (
@@ -538,14 +536,14 @@ function TopCenter({ hud }) {
       </div>
       {!hud.awake && hud.suspicion > 1 && (
         <div className="sus" title="Noise wakes the human">
-          😠 <div className="bar small"><div className="fill sus" style={{ width: `${hud.suspicion}%` }} /></div>
+          <Icon n="angry" /> <div className="bar small"><div className="fill sus" style={{ width: `${hud.suspicion}%` }} /></div>
         </div>
       )}
     </div>
   );
 }
 
-function Prompt({ v, coop, time }) {
+function Prompt({ v, time }) {
   const h = v.hint && !(v.hint.idle && time > 12) ? v.hint : null; // the generic tip only shows at the start of a night
   return (
     <div className="prompt-col">
@@ -553,14 +551,14 @@ function Prompt({ v, coop, time }) {
         <div className={`seen ${v.seen.chase ? 'chase' : ''}`}>
           {v.seen.chase ? (
             <>
-              <span>😱 {v.seen.by === 'cat' ? 'The cat' : 'The human'} SPOTTED you — RUN!</span>
+              <span><Icon n="scared" /> {v.seen.by === 'cat' ? 'The cat' : 'The human'} SPOTTED you — RUN!</span>
               {v.hint?.tone === 'bad' && v.hint.keys?.map(([k, what]) => (
                 <span key={k + what} className="p-key"><kbd>{k}</kbd>{what}</span>
               ))}
             </>
           ) : (
             <>
-              <span>👁 {v.seen.by === 'cat' ? 'The cat' : 'The human'} is noticing you…</span>
+              <span><Icon n="eye" /> {v.seen.by === 'cat' ? 'The cat' : 'The human'} is noticing you…</span>
               <div className="seen-bar"><div style={{ width: `${v.seen.level * 100}%` }} /></div>
             </>
           )}
@@ -568,8 +566,8 @@ function Prompt({ v, coop, time }) {
       )}
       {!v.seen && h && (
         <div className={`prompt ${h.tone || ''} ${h.goal ? 'goal' : ''}`}>
-          <span className="p-icon">{h.icon}</span>
-          <span className="p-text">{h.text}</span>
+          <span className="p-icon"><Rich>{h.icon}</Rich></span>
+          <span className="p-text"><Rich>{h.text}</Rich></span>
           {v.compass && h.goal && (
             <span className="p-compass" title="Nearest tunnel">
               <span className="needle" style={{ transform: `rotate(${v.compass.angle}rad)` }}>▲</span>{v.compass.dist}m
@@ -585,7 +583,6 @@ function Prompt({ v, coop, time }) {
           <div style={{ width: `${v.stamina * 100}%` }} />
         </div>
       )}
-      {coop && <div className="slot-tag">{v.slot.toUpperCase()}</div>}
     </div>
   );
 }
@@ -606,15 +603,15 @@ function Team({ hud, onOrder }) {
         <div key={r.id} className={`ratchip ${r.controller === hud.localSlot ? 'p1' : r.controller === 'ai' ? 'ai' : 'p2'}`}>
           <span className="dot" style={{ background: r.color }} />
           {r.name}
-          <small>{r.controller === hud.localSlot ? 'YOU' : hud.mode === 'online' ? '' : 'P2'}</small>
-          <span>{status(r)}</span>
+          <small>{r.controller === hud.localSlot ? 'YOU' : ''}</small>
+          <span><Rich>{status(r)}</Rich></span>
         </div>
       ))}
       {hud.mode === 'online' && hud.localSlot === 'p1' && hud.rats.some((r) => r.controller === 'ai') && (
         <div className="orders">
           {[['steal', '1', '🧀 Steal'], ['follow', '2', '🐾 Follow'], ['hide', '3', '🕳️ Hide'], ['distract', '4', '🔔 Distract']].map(([k, n, l]) => (
             <button key={k} className={hud.command === k ? 'on' : ''} onMouseDown={(e) => e.preventDefault()} onClick={() => onOrder(k)}>
-              <kbd>{n}</kbd> {l}
+              <kbd>{n}</kbd> <Rich>{l}</Rich>
             </button>
           ))}
         </div>

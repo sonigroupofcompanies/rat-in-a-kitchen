@@ -41,22 +41,23 @@ re-export with the same names (model faces +X, rat fur material named `Fur`).
   into any tunnel; press Q at a hole to hide underground and pop out at another hole.
 - **Teamwork:** two rats steal faster, break locks, carry heavy food at full speed and free
   each other from glue. Hide under the table — humans and cats can't see or reach you there.
-- **Modes:** Solo · 2-player co-op (split screen) · Online Squad (room code, up to 4 players).
+- **Modes:** Solo · Online Squad (room code, up to 4 players).
 
 ## Controls
-| | Player 1 | Player 2 (co-op) |
-|---|---|---|
-| Look | Mouse / touchpad (click the game to capture it), drag, two-finger swipe, or ←/→ | ←/→ turn |
-| Walk | W A S D, towards where you look | ↑/↓ |
-| Sprint | Shift (stamina) | Right Ctrl |
-| Grab food · pick up · help · free · drop | E / Space / left click (one press) | Enter |
-| Dig (hold) / enter a hole | Q / right click | Right Shift |
-| Overhead map · help · fullscreen · pause | V · H · F · Esc (sensitivity in the pause menu) | |
+| | Keys |
+|---|---|
+| Look | Mouse / touchpad (click the game to capture it), drag, two-finger swipe, or ←/→ |
+| Walk | W A S D, towards where you look |
+| Sprint | Shift (stamina) |
+| Grab food · pick up · help · free · drop | E / Space / left click (one press) |
+| Dig (hold) / enter a hole | Q / right click |
+| Climb · gnaw | C · G (hold) |
+| Overhead map · help · fullscreen · pause | V · H · F · Esc (sensitivity in the pause menu) |
 
 ## Online squad (room codes)
 
 Pick **Online Squad**, then **Create room**: the server makes a code like `RAT753`. Friends choose Online Squad → **Join** and type it.
-Rooms hold 2–4 rats and people can join mid-night. A seat nobody is sitting in is still played by a computer-controlled rat, so a night is never short-handed.
+Rooms hold 2–4 rats and people can join mid-night.
 
 How it works: the **host's browser runs the game** and streams a snapshot ~15×/s; guests send only their controls. The server (`server/src/rooms.js`, a small
 dependency-free WebSocket endpoint at `/ws`) makes codes, assigns seats and relays messages. The host leaving ends the room. If you deploy behind a proxy, it must
